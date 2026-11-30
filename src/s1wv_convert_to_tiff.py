@@ -8,6 +8,7 @@ from rasterio.control import GroundControlPoint
 from rasterio.crs import CRS
 from rasterio.enums import Resampling
 from rasterio.warp import calculate_default_transform, reproject
+from rasterio.warp import transform as transform_coords
 
 from processing.speckle import SpeckleFilter, add_speckle_arguments
 from src.s1wv_dl import read_annotation
@@ -144,24 +145,30 @@ def geocode(data, ann: dict, looks: tuple[int, int], dst_crs: str | None = None)
     points (sea level, so no terrain correction is needed). By default the grid is the vignette's UTM zone
     with S1WV_PIXEL_SIZE_M pixels; dst_crs (e.g. "EPSG:4326") warps to that CRS instead, at about the same
     resolution. Tie points mark pixel centres; GCP rows/cols count from the image's top-left corner.
+    The spline is fitted in UTM metres rather than degrees, since longitude jumps from 180 to -180 where a
+    vignette crosses the antimeridian but metres don't.
     """
+    zone = int((ann["lon"] + 180) // 6) + 1
+    utm = CRS.from_epsg((32700 if ann["lat"] < 0 else 32600) + zone)
+    tie = ann["tie_points"]
+    xs, ys = transform_coords(
+        "EPSG:4326", utm, [p["longitude"] for p in tie], [p["latitude"] for p in tie]
+    )
     gcps = [
         GroundControlPoint(
             row=(p["line"] + 0.5) / looks[0],
             col=(p["pixel"] + 0.5) / looks[1],
-            x=p["longitude"],
-            y=p["latitude"],
+            x=x,
+            y=y,
             z=p["height"],
         )
-        for p in ann["tie_points"]
+        for p, x, y in zip(tie, xs, ys)
     ]
-    zone = int((ann["lon"] + 180) // 6) + 1
-    utm = CRS.from_epsg((32700 if ann["lat"] < 0 else 32600) + zone)
     crs = CRS.from_user_input(dst_crs) if dst_crs else utm
     # Pixel size is only given in metres for a projected CRS; otherwise GDAL picks about the same resolution
     resolution = {"resolution": S1WV_PIXEL_SIZE_M} if crs.is_projected else {}
     transform, width, height = calculate_default_transform(
-        "EPSG:4326",
+        utm,
         crs,
         data.shape[1],
         data.shape[0],
@@ -174,7 +181,7 @@ def geocode(data, ann: dict, looks: tuple[int, int], dst_crs: str | None = None)
         data,
         out,
         gcps=gcps,
-        src_crs="EPSG:4326",
+        src_crs=utm,
         src_nodata=np.nan,
         dst_transform=transform,
         dst_crs=crs,
