@@ -181,9 +181,11 @@ def convert_scene_to_geotiff(
                         ] = np.nan
                     return block
 
-                # Write in row blocks so the full array never has to fit in memory
-                for r in range(0, h, 2048):
-                    n = min(2048, h - r)
+                # Write in row blocks so the full array never has to fit in memory (smaller blocks when
+                # filtering, which holds several float64 copies of each block)
+                rows = 512 if speckle else 2048
+                for r in range(0, h, rows):
+                    n = min(rows, h - r)
                     if speckle:
                         # Read with a margin so block edges are filtered as in the whole scene
                         block = speckle.apply_block(
