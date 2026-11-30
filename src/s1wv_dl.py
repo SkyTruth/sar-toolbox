@@ -1,6 +1,7 @@
 import argparse
 import json
 import math
+import os
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -149,29 +150,39 @@ def download_node(
     if out_path.exists():
         return out_path
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    part = out_path.with_name(out_path.name + ".part")
+    # Per-process temporary name: parallel workers can fetch the same file (e.g. every annotation of a product
+    # when locating vignettes), and a shared .part would be truncated or renamed under the other worker
+    part = out_path.with_name(f"{out_path.name}.{os.getpid()}.part")
 
     url = node_url(product_id, product_name, *path) + "/$value"
-    for _ in range(10):
-        with client.get(url).bearer_auth(auth.token()).build_streamed() as resp:
-            if resp.status in REDIRECTS:
-                url = resp.get_header("location")
-                continue
-            if resp.status != 200:
-                raise RuntimeError(f"{resp.status} for {product_name}/{'/'.join(path)}")
-            expected = int(resp.get_header("content-length") or 0)
-            reader = resp.body_reader
-            with open(part, "wb") as f:
-                while (chunk := reader.read(1 << 20)) is not None:
-                    f.write(chunk)
-            break
-    else:
-        raise RuntimeError(f"too many redirects for {product_name}/{'/'.join(path)}")
+    # Remove the partial file on any failure (including Ctrl-C), since per-process names are never reused
+    try:
+        for _ in range(10):
+            with client.get(url).bearer_auth(auth.token()).build_streamed() as resp:
+                if resp.status in REDIRECTS:
+                    url = resp.get_header("location")
+                    continue
+                if resp.status != 200:
+                    raise RuntimeError(
+                        f"{resp.status} for {product_name}/{'/'.join(path)}"
+                    )
+                expected = int(resp.get_header("content-length") or 0)
+                reader = resp.body_reader
+                with open(part, "wb") as f:
+                    while (chunk := reader.read(1 << 20)) is not None:
+                        f.write(chunk)
+                break
+        else:
+            raise RuntimeError(
+                f"too many redirects for {product_name}/{'/'.join(path)}"
+            )
 
-    if expected and part.stat().st_size != expected:
-        part.unlink()
-        raise RuntimeError(f"size mismatch for {product_name}/{'/'.join(path)}")
-    part.replace(out_path)
+        if expected and part.stat().st_size != expected:
+            raise RuntimeError(f"size mismatch for {product_name}/{'/'.join(path)}")
+        part.replace(out_path)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
     return out_path
 
 
