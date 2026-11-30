@@ -94,6 +94,16 @@ def unwrap_antimeridian(geom):
     return unwrapped.union(translate(unwrapped, xoff=-360))
 
 
+def centre_lon_lat(geom) -> tuple[float, float]:
+    """A vignette footprint's centre; one crossing the antimeridian is unwrapped first (a single copy, unlike
+    unwrap_antimeridian) and its longitude wrapped back into -180..180."""
+    min_x, _, max_x, _ = geom.bounds
+    if max_x - min_x > 180:
+        geom = Polygon([(x + 360 if x < 0 else x, y) for x, y in geom.exterior.coords])
+    c = geom.centroid
+    return (c.x + 180) % 360 - 180, c.y
+
+
 def vignette_rows(product: dict, aoi: Polygon) -> list[dict]:
     """The product's vignettes that intersect the AOI. Footprint parts are in acquisition order, so a part's
     index is the vignette number s1wv_dl uses to find its measurement file (and checks against the annotation)."""
@@ -105,7 +115,7 @@ def vignette_rows(product: dict, aoi: Polygon) -> list[dict]:
         footprint = unwrap_antimeridian(part)
         if not footprint.intersects(aoi):
             continue
-        centre = part.centroid
+        centre_lon, centre_lat = centre_lon_lat(part)
         rows.append(
             {
                 "Granule Name": name,
@@ -119,8 +129,8 @@ def vignette_rows(product: dict, aoi: Polygon) -> list[dict]:
                 "Ascending or Descending?": attrs.get("orbitDirection"),
                 "Relative Orbit": attrs.get("relativeOrbitNumber"),
                 "Online": product["Online"],
-                "Center Lon": centre.x,
-                "Center Lat": centre.y,
+                "Center Lon": centre_lon,
+                "Center Lat": centre_lat,
                 "Footprint WKT": footprint.wkt,
             }
         )
