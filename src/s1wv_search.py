@@ -4,9 +4,9 @@ from datetime import UTC, date, datetime, timedelta
 import polars as pl
 import shapely
 from pyreqwest.client import SyncClientBuilder
-from shapely.affinity import translate
 from shapely.geometry import Polygon, box, shape
 
+from utils.geometry import centre_lon_lat, unwrap_antimeridian
 from utils.variables import (
     CDSE_CATALOGUE_URL,
     REQUEST_DATE,
@@ -83,25 +83,6 @@ def dedupe_reprocessed(products: list[dict]) -> list[dict]:
         if key not in latest or p["PublicationDate"] > latest[key]["PublicationDate"]:
             latest[key] = p
     return list(latest.values())
-
-
-def unwrap_antimeridian(geom):
-    """A vignette crossing the antimeridian comes back ~360 deg wide; unwrap and keep a copy on each side."""
-    min_x, _, max_x, _ = geom.bounds
-    if max_x - min_x <= 180:
-        return geom
-    unwrapped = Polygon([(x + 360 if x < 0 else x, y) for x, y in geom.exterior.coords])
-    return unwrapped.union(translate(unwrapped, xoff=-360))
-
-
-def centre_lon_lat(geom) -> tuple[float, float]:
-    """A vignette footprint's centre; one crossing the antimeridian is unwrapped first (a single copy, unlike
-    unwrap_antimeridian) and its longitude wrapped back into -180..180."""
-    min_x, _, max_x, _ = geom.bounds
-    if max_x - min_x > 180:
-        geom = Polygon([(x + 360 if x < 0 else x, y) for x, y in geom.exterior.coords])
-    c = geom.centroid
-    return (c.x + 180) % 360 - 180, c.y
 
 
 def vignette_rows(product: dict, aoi: Polygon) -> list[dict]:

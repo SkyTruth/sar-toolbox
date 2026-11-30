@@ -1,6 +1,5 @@
 import argparse
 import json
-import math
 import os
 import threading
 import time
@@ -12,6 +11,7 @@ import polars as pl
 from pyreqwest.client import SyncClientBuilder
 from pyreqwest.exceptions import RequestError
 
+from utils.geometry import haversine_km
 from utils.variables import (
     CDSE_CATALOGUE_URL,
     CDSE_DOWNLOAD_URL,
@@ -115,15 +115,6 @@ def read_df(granule_csv: str):
     if not granule_path.exists():
         granule_path = S1WV_GRANULE_CSV_PATH / granule_path
     return pl.read_csv(granule_path)
-
-
-def haversine_km(lon1, lat1, lon2, lat2) -> float:
-    lon1, lat1, lon2, lat2 = map(math.radians, (lon1, lat1, lon2, lat2))
-    a = (
-        math.sin((lat2 - lat1) / 2) ** 2
-        + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
-    )
-    return 2 * 6371.0 * math.asin(math.sqrt(a))
 
 
 def node_url(product_id: str, product_name: str, *path: str) -> str:

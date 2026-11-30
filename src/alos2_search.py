@@ -7,9 +7,9 @@ from datetime import UTC, date, datetime
 
 import polars as pl
 from pyreqwest.client import SyncClientBuilder
-from shapely.affinity import translate
-from shapely.geometry import Polygon, box, shape
+from shapely.geometry import box, shape
 
+from utils.geometry import unwrap_antimeridian
 from utils.variables import (
     ALOS2_GRANULE_CSV_PATH,
     ALOS2_HH_ONLY_MODES,
@@ -121,16 +121,7 @@ def fetch_footprint(client, scene_id: str):
     )
     if resp.status != 200:
         raise RuntimeError(f"{resp.status} for {scene_id}.json")
-    geom = shape(resp.json()["geometry"])
-
-    # Footprints crossing the antimeridian come back ~360 deg wide; unwrap and keep a copy on each side
-    min_x, _, max_x, _ = geom.bounds
-    if max_x - min_x > 180:
-        unwrapped = Polygon(
-            [(x + 360 if x < 0 else x, y) for x, y in geom.exterior.coords]
-        )
-        geom = unwrapped.union(translate(unwrapped, xoff=-360))
-    return geom
+    return unwrap_antimeridian(shape(resp.json()["geometry"]))
 
 
 def construct_s3_search(

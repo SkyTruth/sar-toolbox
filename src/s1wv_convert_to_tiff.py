@@ -12,7 +12,7 @@ from rasterio.warp import transform as transform_coords
 
 from processing.speckle import SpeckleFilter, add_speckle_arguments
 from src.s1wv_dl import read_annotation
-from utils.geometry import epsg_crs
+from utils.geometry import epsg_crs, utm_crs
 from utils.variables import (
     S1_GRD_BETA0_CALIBRATION,
     S1WV_ATTRIBUTION,
@@ -148,8 +148,7 @@ def geocode(data, ann: dict, looks: tuple[int, int], dst_crs: str | None = None)
     The spline is fitted in UTM metres rather than degrees, since longitude jumps from 180 to -180 where a
     vignette crosses the antimeridian but metres don't.
     """
-    zone = int((ann["lon"] + 180) // 6) + 1
-    utm = CRS.from_epsg((32700 if ann["lat"] < 0 else 32600) + zone)
+    utm = utm_crs(ann["lon"], ann["lat"])
     tie = ann["tie_points"]
     xs, ys = transform_coords(
         "EPSG:4326", utm, [p["longitude"] for p in tie], [p["latitude"] for p in tie]
