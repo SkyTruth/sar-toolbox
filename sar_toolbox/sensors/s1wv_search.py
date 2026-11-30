@@ -4,9 +4,9 @@ from datetime import UTC, date, datetime, timedelta
 import polars as pl
 import shapely
 from pyreqwest.client import SyncClientBuilder
-from shapely.affinity import translate
 from shapely.geometry import Polygon, box, shape
 
+from sar_toolbox.utils.geometry import centre_lon_lat, unwrap_antimeridian
 from sar_toolbox.utils.variables import (
     CDSE_CATALOGUE_URL,
     REQUEST_DATE,
@@ -85,15 +85,6 @@ def dedupe_reprocessed(products: list[dict]) -> list[dict]:
     return list(latest.values())
 
 
-def unwrap_antimeridian(geom):
-    """A vignette crossing the antimeridian comes back ~360 deg wide; unwrap and keep a copy on each side."""
-    min_x, _, max_x, _ = geom.bounds
-    if max_x - min_x <= 180:
-        return geom
-    unwrapped = Polygon([(x + 360 if x < 0 else x, y) for x, y in geom.exterior.coords])
-    return unwrapped.union(translate(unwrapped, xoff=-360))
-
-
 def vignette_rows(product: dict, aoi: Polygon) -> list[dict]:
     """The product's vignettes that intersect the AOI. Footprint parts are in acquisition order, so a part's
     index is the vignette number s1wv_dl uses to find its measurement file (and checks against the annotation)."""
@@ -105,7 +96,7 @@ def vignette_rows(product: dict, aoi: Polygon) -> list[dict]:
         footprint = unwrap_antimeridian(part)
         if not footprint.intersects(aoi):
             continue
-        centre = part.centroid
+        centre_lon, centre_lat = centre_lon_lat(part)
         rows.append(
             {
                 "Granule Name": name,
@@ -119,8 +110,8 @@ def vignette_rows(product: dict, aoi: Polygon) -> list[dict]:
                 "Ascending or Descending?": attrs.get("orbitDirection"),
                 "Relative Orbit": attrs.get("relativeOrbitNumber"),
                 "Online": product["Online"],
-                "Center Lon": centre.x,
-                "Center Lat": centre.y,
+                "Center Lon": centre_lon,
+                "Center Lat": centre_lat,
                 "Footprint WKT": footprint.wkt,
             }
         )
@@ -190,7 +181,9 @@ def main() -> None:
     aoi_group.add_argument(
         "--aoi",
         choices=sorted(SEARCH_AOIS),
-        help=("Named AOI from SEARCH_AOIS in sar_toolbox/utils/variables.py; its bbox is used."),
+        help=(
+            "Named AOI from SEARCH_AOIS in sar_toolbox/utils/variables.py; its bbox is used."
+        ),
     )
     parser.add_argument(
         "--sd",

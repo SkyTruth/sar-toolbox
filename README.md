@@ -45,7 +45,7 @@ the interpreter under `.venv`.
 
 - `sar_toolbox/sensors/`: search / download / convert tools, run as modules (see NISAR Data Access, PALSAR-2 Data Access and Sentinel-1 Wave Mode (WV) Data Access)
 - `sar_toolbox/processing/`: image processing usable with any sensor's data (numpy arrays in, numpy arrays out)
-  - `speckle.py`: Lee speckle filter, used by every converter's `--lee`; works on linear intensity, ignores NaN (no data), and filters large scenes block by block with no seams
+  - `speckle.py`: Lee and Kuan speckle filters, used by every converter's `--lee` / `--kuan`; works on linear intensity, ignores NaN (no data), and filters large scenes block by block with no seams. The two smooth uniform areas alike and differ at edges and bright targets: Lee keeps strong targets as they are, while Kuan still pulls them part way towards the local mean (halfway for single-look data, less as the ENL rises), so it smooths more around ships and edges
 - `sar_toolbox/utils/aois.py`: private AOIs (git-ignored)
 - `sar_toolbox/utils/generate_aoi_details.py`: interactive helper that builds an AOI entry
 - `sar_toolbox/utils/setup.py`: one-time setup; creates `.env`, `sar_toolbox/utils/aois.py`, `archive/`, and the `data/` folders if missing
@@ -140,7 +140,7 @@ Flags:
 - `--frequency A|B`: Frequency A products are higher resolution, but also larger files. Defaults to Frequency B.
     - Can also be declared as `--freq`
 - `--db`: applies to GSLC/GCOV only.
-- `--lee [WINDOW]`: apply a Lee speckle filter (GSLC/GCOV only), with an optional odd window size (default 5, i.e. 5×5). Adds `_lee<WINDOW>` to the file name. It assumes each product's speckle level, `lee_enl` in `NISAR_PROCESSING_INFO` (GCOV ~4 for frequency A, ~28 for B, measured; GSLC 1). See `sar_toolbox/processing/speckle.py`.
+- `--lee [WINDOW]` or `--kuan [WINDOW]`: apply a Lee or Kuan speckle filter (GSLC/GCOV only), with an optional odd window size (default 5, i.e. 5×5). Adds `_lee<WINDOW>` or `_kuan<WINDOW>` to the file name. It assumes each product's speckle level, `speckle_enl` in `NISAR_PROCESSING_INFO` (GCOV ~4 for frequency A, ~28 for B, measured; GSLC 1). See `sar_toolbox/processing/speckle.py`.
 - `--crop`: crops the output GeoTIFF to the AOI bbox (defaults to keeping the full scene).
 - `--crs EPSG:CODE`: reprojects the output GeoTIFF, e.g. `EPSG:4326` or `EPSG:3857` (defaults to the scene's own CRS, usually UTM). The code is added to the file name, e.g. `_epsg4326`.
 - `--keep-h5`: by default each downloaded `.h5` is deleted after converting
@@ -184,7 +184,7 @@ Remote reads are many small sequential requests, so their time grows with the pi
     - `--frequency A|B`: defaults to B
         - Can also be declared as `--freq`
     - `--db`
-    - `--lee [WINDOW]`: Lee speckle filter, as above
+    - `--lee [WINDOW]` or `--kuan [WINDOW]`: speckle filter, as above
     - `--bbox MIN_LON MIN_LAT MAX_LON MAX_LAT --aoi-name NAME`: crop, required with bbox. `--h5` also accepts ASF download URLs (the `URL` column of the search CSV), which with `--bbox` reads just that area without downloading the file.
     - `--remove-h5`
     - `--out-dir`
@@ -214,7 +214,7 @@ Flags:
 - `--polarization POL [POL ...]`: `HH` and/or `HV`, one GeoTIFF per polarization (defaults to both)
     - Can also be declared as `--pol`
 - `--db`: write gamma0 in dB
-- `--lee [WINDOW]`: apply a Lee speckle filter, with an optional odd window size (default 5, i.e. 5×5). Adds `_lee<WINDOW>` to the file name. It assumes L2.2's measured speckle level, `ALOS2_LEE_ENL` (9); masked pixels are left out of the filter. See `sar_toolbox/processing/speckle.py`.
+- `--lee [WINDOW]` or `--kuan [WINDOW]`: apply a Lee or Kuan speckle filter, with an optional odd window size (default 5, i.e. 5×5). Adds `_lee<WINDOW>` or `_kuan<WINDOW>` to the file name. It assumes L2.2's measured speckle level, `ALOS2_SPECKLE_ENL` (9); masked pixels are left out of the filter. See `sar_toolbox/processing/speckle.py`.
 - `--mask`: set layover, shadow and invalid pixels to NaN (also downloads each scene's `_MSK.tif`)
 - `--crop`: crops the output GeoTIFF to the AOI bbox (defaults to keeping the full scene)
 - `--crs EPSG:CODE`: reprojects the output GeoTIFF, e.g. `EPSG:4326` or `EPSG:3857` (defaults to the scene's own UTM zone). The code is added to the file name, e.g. `_epsg4326`.
@@ -247,7 +247,7 @@ How the data is fetched: JAXA's L2.2 files are Cloud-Optimized GeoTIFFs (~400 MB
     ```
     Flags:
     - `--db`
-    - `--lee [WINDOW]`: Lee speckle filter, as above
+    - `--lee [WINDOW]` or `--kuan [WINDOW]`: speckle filter, as above
     - `--mask`: needs the scene's `_MSK.tif` (download it with `sar_toolbox.sensors.alos2_dl --mask`)
     - `--bbox MIN_LON MIN_LAT MAX_LON MAX_LAT --aoi-name NAME`: crop, required with bbox
     - `--remove-tif`
@@ -273,7 +273,7 @@ Searching needs no login; downloading needs a free CDSE account (https://dataspa
 2. **Scale to GRD-like DN.** Both GRD and WV SLC convert DN to β⁰ (radar brightness) with a single constant: β⁰ = DN² / A². So DN_GRD = √(multilooked |SLC|²) × A_GRD / A_SLC, with A_GRD = `S1_GRD_BETA0_CALIBRATION` (474, IW GRDH) and A_SLC from the vignette's calibration file (1001.15 in 2025 files). As in GRD, thermal noise is left in.
 3. **Geocode** onto a north-up UTM grid with `S1WV_PIXEL_SIZE_M` (20 m) pixels, using a thin-plate spline through the annotation's tie points (sea level, so no terrain correction). Written as uint16 with 0 as nodata, like GRD, and named after the vignette's measurement file, e.g. `s1a-wv1-slc-vv-…-001.tif`.
 
-Optional speckle filter, **`--lee [WINDOW]`** (adds `_lee5` to the file name): a Lee filter on linear intensity, in radar geometry before taking the amplitude and geocoding. Neither GRD nor Cerulean filters speckle, so it moves vignettes away from what the model was trained on. It needs the speckle level, as an equivalent number of looks (ENL). The nominal multilook count overstates it because neighbouring SLC pixels are correlated, so ENL is `S1WV_LEE_ENL_FRACTION` (0.35) × the looks (~9 for a WV1 vignette's 5×5); change it in `sar_toolbox/utils/variables.py` (lower smooths more). On test WV1 vignettes, 5×5 cut speckle about 3× and kept vessel peaks (~0.5 dB lower), but it also damps real swell at wavelengths under ~300 m and partly fills in dark features such as wakes (and so slicks).
+Optional speckle filter, **`--lee [WINDOW]`** or **`--kuan [WINDOW]`** (adds e.g. `_lee5` or `_kuan5` to the file name): a Lee or Kuan filter on linear intensity, in radar geometry before taking the amplitude and geocoding. Neither GRD nor Cerulean filters speckle, so it moves vignettes away from what the model was trained on. It needs the speckle level, as an equivalent number of looks (ENL). The nominal multilook count overstates it because neighbouring SLC pixels are correlated, so ENL is `S1WV_SPECKLE_ENL_FRACTION` (0.35) × the looks (~9 for a WV1 vignette's 5×5); change it in `sar_toolbox/utils/variables.py` (lower smooths more). On test WV1 vignettes, a 5×5 Kuan filter cut speckle about 3× and kept vessel peaks (~0.5 dB lower), but it also damps real swell at wavelengths under ~300 m and partly fills in dark features such as wakes (and so slicks).
 
 Brightness compared with IW GRD: WV2 (~37°) is inside IW's incidence range (30–46°), and its GRD-like DN on open ocean (median ~75–115 in tests) matches IW's. WV1 (~24°) is steeper than any part of an IW swath, so the sea is much brighter (median DN ~220–310) and often above 255, where Cerulean's 0–255 rescale clips it; slicks also show less contrast at WV1's incidence. A few products are HH rather than VV; see the `Polarization` column of the search CSV.
 
@@ -283,7 +283,7 @@ Brightness compared with IW GRD: WV2 (~37°) is inside IW's incidence range (30�
 uv run python -m sar_toolbox.sensors.s1wv_access --aoi AOI_NAME --sd YYYY-MM-DD --ed YYYY-MM-DD
 ```
 Writes GRD-like DN (see Processing above). Flags:
-- `--lee [WINDOW]`: apply a Lee speckle filter, with an optional odd window size (default 5, i.e. 5×5)
+- `--lee [WINDOW]` or `--kuan [WINDOW]`: apply a Lee or Kuan speckle filter, with an optional odd window size (default 5, i.e. 5×5)
 - `--crs EPSG:CODE`: reprojects the output GeoTIFF, e.g. `EPSG:4326` or `EPSG:3857` (defaults to the vignette's UTM zone). The code is added to the file name, e.g. `_epsg4326`.
 - `--keep-slc`: by default each downloaded measurement `.tiff` (~105 MB) is deleted after converting. The small annotation/calibration XMLs are always kept.
 - `--out-dir`: a user defined path to an output directory, if not defined geotiffs will be written to `data/s1wv_geotiffs/`
@@ -312,7 +312,7 @@ Vignettes whose GeoTIFF already exists are skipped without downloading. Vignette
     uv run python -m sar_toolbox.sensors.s1wv_convert_to_tiff --tiff s1a-wv1-slc-vv-...-001.tiff [...]
     ```
     Flags:
-    - `--lee [WINDOW]`: Lee speckle filter, as above
+    - `--lee [WINDOW]` or `--kuan [WINDOW]`: speckle filter, as above
     - `--remove-slc`
     - `--out-dir`
     - `--overwrite`

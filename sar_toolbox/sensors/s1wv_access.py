@@ -9,16 +9,24 @@ import polars as pl
 from pyreqwest.exceptions import RequestError
 from tqdm import tqdm
 
-from sar_toolbox.processing.speckle import add_lee_argument
-from sar_toolbox.sensors.s1wv_convert_to_tiff import convert_vignette_to_geotiff, output_path
-from sar_toolbox.sensors.s1wv_dl import CdseAuth, cdse_client, download_vignette, resolve_vignette
+from sar_toolbox.processing.speckle import add_speckle_arguments
+from sar_toolbox.sensors.s1wv_convert_to_tiff import (
+    convert_vignette_to_geotiff,
+    output_path,
+)
+from sar_toolbox.sensors.s1wv_dl import (
+    CdseAuth,
+    cdse_client,
+    download_vignette,
+    resolve_vignette,
+)
 from sar_toolbox.sensors.s1wv_search import construct_cdse_search
 from sar_toolbox.utils.geometry import epsg_crs
 from sar_toolbox.utils.variables import (
     CDSE_MAX_DOWNLOADS,
-    LEE_WINDOW,
     S1WV_GEOTIFF_PATH,
     SEARCH_AOIS,
+    SPECKLE_WINDOW,
 )
 
 
@@ -38,7 +46,7 @@ def process_vignette(
         try:
             # Already converted: skip the ~100 MB download (the SLC is usually deleted after converting)
             tiff_name = resolve_vignette(client, auth, row)
-            out_path = output_path(tiff_name, args.out_dir, args.lee, args.crs)
+            out_path = output_path(tiff_name, args.out_dir, args.speckle, args.crs)
             if out_path.exists() and not args.overwrite:
                 print(f"    Skipping {out_path.name} (already exists)")
                 return out_path, None, output.getvalue()
@@ -50,7 +58,7 @@ def process_vignette(
                 out_dir=args.out_dir,
                 overwrite=args.overwrite,
                 dst_crs=args.crs,
-                lee_window=args.lee,
+                speckle=args.speckle,
             )
 
         # Same failure types the standalone batch loops catch, so one bad vignette doesn't stop the run
@@ -110,7 +118,7 @@ def main() -> None:
         help=f"Vignettes processed in parallel (default: {CDSE_MAX_DOWNLOADS}). CDSE allows "
         f"{CDSE_MAX_DOWNLOADS} concurrent downloads per user, so more doesn't help.",
     )
-    add_lee_argument(parser, LEE_WINDOW)
+    add_speckle_arguments(parser, SPECKLE_WINDOW)
     args = parser.parse_args()
     if not 1 <= args.workers <= CDSE_MAX_DOWNLOADS:
         parser.error(

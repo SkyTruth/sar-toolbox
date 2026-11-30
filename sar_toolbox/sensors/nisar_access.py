@@ -8,7 +8,7 @@ from pyreqwest.client import SyncClientBuilder
 from pyreqwest.exceptions import RequestError
 from tqdm import tqdm
 
-from sar_toolbox.processing.speckle import add_lee_argument
+from sar_toolbox.processing.speckle import add_speckle_arguments
 from sar_toolbox.sensors.asf_sar_search import construct_api_search
 from sar_toolbox.sensors.nisar_convert_to_tiff import convert_scene_to_geotiff
 from sar_toolbox.sensors.nisar_dl import download_scene
@@ -16,7 +16,6 @@ from sar_toolbox.utils.geometry import crop_pixels, epsg_crs
 from sar_toolbox.utils.variables import (
     ASF_DEFAULT_PROCESSING_LEVEL,
     EARTHDATA_TOKEN,
-    LEE_WINDOW,
     NISAR_GCOV_PIXEL_SIZE_M,
     NISAR_GCOV_SCENE_SIZE_M,
     NISAR_GEOTIFF_PATH,
@@ -24,6 +23,7 @@ from sar_toolbox.utils.variables import (
     NISAR_PROCESSING_INFO,
     NISAR_REMOTE_MAX_PIXELS,
     SEARCH_AOIS,
+    SPECKLE_WINDOW,
 )
 
 
@@ -65,7 +65,7 @@ def process_scene(
                         out_dir=args.out_dir,
                         overwrite=args.overwrite,
                         dst_crs=args.crs,
-                        lee_window=args.lee,
+                        speckle=args.speckle,
                     )
                 )
             # Only reached if every polarization converted; deletes any local .h5 used (not a remote read), as before
@@ -158,7 +158,7 @@ def main() -> None:
         help="Scenes processed in parallel (default: 4). Speeds up remote reads near-linearly; whole-file "
         "downloads share bandwidth, so gain little and each needs ~6 GB of disk at once.",
     )
-    add_lee_argument(parser, LEE_WINDOW)
+    add_speckle_arguments(parser, SPECKLE_WINDOW)
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be at least 1")

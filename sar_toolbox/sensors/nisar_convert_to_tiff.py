@@ -16,14 +16,14 @@ from rasterio.warp import transform_bounds
 from rasterio.windows import Window, from_bounds
 from rasterio.windows import transform as window_transform
 
-from sar_toolbox.processing.speckle import add_lee_argument, lee_filter_block
+from sar_toolbox.processing.speckle import SpeckleFilter, add_speckle_arguments
 from sar_toolbox.utils.geometry import epsg_crs
 from sar_toolbox.utils.variables import (
     EARTHDATA_TOKEN,
-    LEE_WINDOW,
     NISAR_GEOTIFF_PATH,
     NISAR_H5_PATH,
     NISAR_PROCESSING_INFO,
+    SPECKLE_WINDOW,
 )
 
 # NISAR .h5 files use 4 MiB file-space pages, so remote reads fetch whole pages
@@ -135,14 +135,14 @@ def convert_scene_to_geotiff(
     out_dir: Path | str = NISAR_GEOTIFF_PATH,
     overwrite: bool = False,
     dst_crs: str | None = None,
-    lee_window: int | None = None,
+    speckle: SpeckleFilter | None = None,
 ) -> Path:
     """
     Convert a single, specified h5 file to GeoTIFF.
     h5_path can also be an ASF download URL, read remotely without downloading the whole file
     (worthwhile with a bbox, since only the cropped area is fetched).
-    lee_window (odd, e.g. 5) applies a Lee speckle filter (GSLC/GCOV only), with the product's ENL from
-    NISAR_PROCESSING_INFO.
+    speckle (e.g. SpeckleFilter("lee", 5)) applies a Lee or Kuan speckle filter (GSLC/GCOV only), with the
+    product's ENL from NISAR_PROCESSING_INFO.
     """
 
     remote = is_url(h5_path)
@@ -162,9 +162,9 @@ def convert_scene_to_geotiff(
         raise ValueError(
             f"--db is only meaningful for GSLC/GCOV, not {processing_level}"
         )
-    if lee_window and not data_specs.get("lee_enl"):
+    if speckle and not data_specs.get("speckle_enl"):
         raise ValueError(
-            f"--lee only applies to GSLC/GCOV intensity, not {processing_level}"
+            f"--{speckle.method} only applies to GSLC/GCOV intensity, not {processing_level}"
         )
     names = {
         "frequency": frequency,
@@ -173,8 +173,8 @@ def convert_scene_to_geotiff(
 
     # Define outfile name, same as infile name but just as .tiffName the output after the scene so different scenes never overwrite each other
     suffix = data_specs["suffix"].format(**names)
-    if lee_window:
-        suffix += f"_lee{lee_window}"
+    if speckle:
+        suffix += f"_{speckle.tag}"
     if db:
         suffix += "_dB"
     if dst_crs:
@@ -253,20 +253,19 @@ def convert_scene_to_geotiff(
             ) as dst:
                 # Write in row blocks so the full array never has to fit in memory (smaller blocks when
                 # filtering, which holds several float64 copies of each block)
-                rows = 512 if lee_window else 2048
+                rows = 512 if speckle else 2048
                 for r in range(0, h, rows):
                     n = min(rows, h - r)
-                    if lee_window:
+                    if speckle:
                         # Linear intensity, read with a margin so block edges are filtered as in the whole scene
-                        block = lee_filter_block(
+                        block = speckle.apply_block(
                             lambda r0, r1, c0, c1: to_output(data[r0:r1, c0:c1]),
                             r_off + r,
                             n,
                             c_off,
                             w,
                             *data.shape,
-                            lee_window,
-                            data_specs["lee_enl"][frequency],
+                            data_specs["speckle_enl"][frequency],
                         ).astype("float32")
                     else:
                         block = data[
@@ -275,9 +274,11 @@ def convert_scene_to_geotiff(
                     dst.write(
                         to_output(block, db and not warp), 1, window=Window(0, r, w, n)
                     )
-                if lee_window:
+                if speckle:
                     dst.update_tags(
-                        SPECKLE_FILTER=f"Lee {lee_window}x{lee_window}, ENL {data_specs['lee_enl'][frequency]}"
+                        SPECKLE_FILTER=speckle.describe(
+                            data_specs["speckle_enl"][frequency]
+                        )
                     )
 
             if warp:
@@ -318,7 +319,7 @@ def convert_scenes_to_geotiff(
     out_dir: Path | str = NISAR_GEOTIFF_PATH,
     overwrite: bool = False,
     dst_crs: str | None = None,
-    lee_window: int | None = None,
+    speckle: SpeckleFilter | None = None,
 ) -> list[Path]:
     """
     Convert a list of h5 scenes to GeoTIFF.
@@ -341,7 +342,7 @@ def convert_scenes_to_geotiff(
                     out_dir,
                     overwrite,
                     dst_crs,
-                    lee_window,
+                    speckle,
                 )
             )
 
@@ -430,7 +431,7 @@ def main():
         help=f"Folder to write GeoTIFFs to; created if missing. Defaults to {NISAR_GEOTIFF_PATH}.",
     )
 
-    add_lee_argument(parser, LEE_WINDOW)
+    add_speckle_arguments(parser, SPECKLE_WINDOW)
     args = parser.parse_args()
 
     if args.bbox and not args.aoi_name:
@@ -452,7 +453,7 @@ def main():
             args.out_dir,
             args.overwrite,
             args.crs,
-            args.lee,
+            args.speckle,
         )
 
 

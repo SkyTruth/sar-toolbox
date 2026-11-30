@@ -1,8 +1,10 @@
-from __future__ import annotations  # self-referencing type hints (CdseAuth) on Python < 3.14
+from __future__ import (
+    annotations,  # self-referencing type hints (CdseAuth) on Python < 3.14
+)
 
 import argparse
 import json
-import math
+import os
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -13,6 +15,7 @@ import polars as pl
 from pyreqwest.client import SyncClientBuilder
 from pyreqwest.exceptions import RequestError
 
+from sar_toolbox.utils.geometry import haversine_km
 from sar_toolbox.utils.variables import (
     CDSE_CATALOGUE_URL,
     CDSE_DOWNLOAD_URL,
@@ -118,15 +121,6 @@ def read_df(granule_csv: str):
     return pl.read_csv(granule_path)
 
 
-def haversine_km(lon1, lat1, lon2, lat2) -> float:
-    lon1, lat1, lon2, lat2 = map(math.radians, (lon1, lat1, lon2, lat2))
-    a = (
-        math.sin((lat2 - lat1) / 2) ** 2
-        + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
-    )
-    return 2 * 6371.0 * math.asin(math.sqrt(a))
-
-
 def node_url(product_id: str, product_name: str, *path: str) -> str:
     """URL of a file or folder inside a product's .SAFE."""
     return (
@@ -151,54 +145,69 @@ def download_node(
     if out_path.exists():
         return out_path
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    part = out_path.with_name(out_path.name + ".part")
+    # Per-process temporary name: parallel workers can fetch the same file (e.g. every annotation of a product
+    # when locating vignettes), and a shared .part would be truncated or renamed under the other worker
+    part = out_path.with_name(f"{out_path.name}.{os.getpid()}.part")
 
     url = node_url(product_id, product_name, *path) + "/$value"
-    for _ in range(10):
-        with client.get(url).bearer_auth(auth.token()).build_streamed() as resp:
-            if resp.status in REDIRECTS:
-                url = resp.get_header("location")
-                continue
-            if resp.status != 200:
-                raise RuntimeError(f"{resp.status} for {product_name}/{'/'.join(path)}")
-            expected = int(resp.get_header("content-length") or 0)
-            reader = resp.body_reader
-            with open(part, "wb") as f:
-                while (chunk := reader.read(1 << 20)) is not None:
-                    f.write(chunk)
-            break
-    else:
-        raise RuntimeError(f"too many redirects for {product_name}/{'/'.join(path)}")
+    # Remove the partial file on any failure (including Ctrl-C), since per-process names are never reused
+    try:
+        for _ in range(10):
+            with client.get(url).bearer_auth(auth.token()).build_streamed() as resp:
+                if resp.status in REDIRECTS:
+                    url = resp.get_header("location")
+                    continue
+                if resp.status != 200:
+                    raise RuntimeError(
+                        f"{resp.status} for {product_name}/{'/'.join(path)}"
+                    )
+                expected = int(resp.get_header("content-length") or 0)
+                reader = resp.body_reader
+                with open(part, "wb") as f:
+                    while (chunk := reader.read(1 << 20)) is not None:
+                        f.write(chunk)
+                break
+        else:
+            raise RuntimeError(
+                f"too many redirects for {product_name}/{'/'.join(path)}"
+            )
 
-    if expected and part.stat().st_size != expected:
-        part.unlink()
-        raise RuntimeError(f"size mismatch for {product_name}/{'/'.join(path)}")
-    part.replace(out_path)
+        if expected and part.stat().st_size != expected:
+            raise RuntimeError(f"size mismatch for {product_name}/{'/'.join(path)}")
+        part.replace(out_path)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
     return out_path
 
 
 def read_annotation(path: Path) -> dict:
     """What the converter needs from a vignette's annotation XML: centre, swath, spacing and tie points."""
     root = ET.parse(path).getroot()
-    points = root.findall(".//geolocationGridPoint")
     info = root.find(".//imageAnnotation/imageInformation")
+    # Tie points: image line and pixel, and where they are on the ground
+    tie_points = [
+        {
+            k: float(p.findtext(k))
+            for k in ("line", "pixel", "latitude", "longitude", "height")
+        }
+        for p in root.findall(".//geolocationGridPoint")
+    ]
+    # A vignette crossing the antimeridian has longitudes near both +180 and -180: average them with the
+    # negative ones shifted by +360 (179.9, 180.1), or the centre lands near 0 deg, halfway round the world
+    lons = [p["longitude"] for p in tie_points]
+    if lons and max(lons) - min(lons) > 180:
+        lons = [x + 360 if x < 0 else x for x in lons]
     return {
-        "lon": sum(float(p.findtext("longitude")) for p in points) / len(points),
-        "lat": sum(float(p.findtext("latitude")) for p in points) / len(points),
+        "lon": (sum(lons) / len(lons) + 180) % 360 - 180,
+        "lat": sum(p["latitude"] for p in tie_points) / len(tie_points),
         "swath": root.findtext(".//adsHeader/swath"),
         "polarisation": root.findtext(".//adsHeader/polarisation"),
         "start": root.findtext(".//adsHeader/startTime"),
         "range_spacing_m": float(info.findtext("rangePixelSpacing")),
         "azimuth_spacing_m": float(info.findtext("azimuthPixelSpacing")),
         "incidence_deg": float(info.findtext("incidenceAngleMidSwath")),
-        # Tie points: image line and pixel, and where they are on the ground
-        "tie_points": [
-            {
-                k: float(p.findtext(k))
-                for k in ("line", "pixel", "latitude", "longitude", "height")
-            }
-            for p in points
-        ],
+        "tie_points": tie_points,
     }
 
 
