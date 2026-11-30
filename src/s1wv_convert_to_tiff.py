@@ -9,18 +9,18 @@ from rasterio.crs import CRS
 from rasterio.enums import Resampling
 from rasterio.warp import calculate_default_transform, reproject
 
-from processing.speckle import add_lee_argument, lee_filter
+from processing.speckle import SpeckleFilter, add_speckle_arguments
 from src.s1wv_dl import read_annotation
 from utils.geometry import epsg_crs
 from utils.variables import (
-    LEE_WINDOW,
     S1_GRD_BETA0_CALIBRATION,
     S1WV_ATTRIBUTION,
     S1WV_GEOTIFF_PATH,
     S1WV_GRD_RESOLUTION_M,
-    S1WV_LEE_ENL_FRACTION,
     S1WV_PIXEL_SIZE_M,
     S1WV_SAFE_PATH,
+    S1WV_SPECKLE_ENL_FRACTION,
+    SPECKLE_WINDOW,
 )
 
 
@@ -107,23 +107,28 @@ def multilook(tiff_path: Path, ann: dict):
     return intensity, looks, rows, cols
 
 
-def grd_dn(tiff_path: Path, paths: dict[str, Path], ann: dict, lee_window=None):
+def grd_dn(
+    tiff_path: Path,
+    paths: dict[str, Path],
+    ann: dict,
+    speckle: SpeckleFilter | None = None,
+):
     """
-    One vignette as GRD-like DN in radar geometry (float32), with the looks and the ENL the Lee filter used
+    One vignette as GRD-like DN in radar geometry (float32), with the looks and the ENL the speckle filter used
     (None if not filtered).
 
     GRD-like DN is the amplitude an IW GRDH product would store, so the vignette matches what Cerulean's model
     reads. Both products convert DN to beta0 (radar brightness) with a constant (beta0 = DN^2 / A^2), so
     DN_GRD = sqrt(multilooked |DN_SLC|^2) / A_SLC * A_GRD, with A_GRD = S1_GRD_BETA0_CALIBRATION and A_SLC
     from the vignette's calibration file. As in GRD, there's no calibration, noise removal or speckle
-    filtering; lee_window optionally applies a Lee speckle filter (on intensity, before taking the amplitude).
+    filtering; speckle optionally applies a Lee or Kuan speckle filter (on intensity, before taking the amplitude).
     """
     intensity, looks, rows, cols = multilook(tiff_path, ann)
 
     enl = None
-    if lee_window:
-        enl = S1WV_LEE_ENL_FRACTION * looks[0] * looks[1]
-        intensity = lee_filter(intensity, lee_window, enl)
+    if speckle:
+        enl = S1WV_SPECKLE_ENL_FRACTION * looks[0] * looks[1]
+        intensity = speckle.apply(intensity, enl)
 
     # The vignette's beta0 calibration constant (ESA's XML calls it betaNought)
     a_beta0 = interp_lut(
@@ -183,7 +188,7 @@ def geocode(data, ann: dict, looks: tuple[int, int], dst_crs: str | None = None)
 def output_path(
     tiff_name: str,
     out_dir: Path | str = S1WV_GEOTIFF_PATH,
-    lee_window: int | None = None,
+    speckle: SpeckleFilter | None = None,
     dst_crs: str | None = None,
 ) -> Path:
     """
@@ -191,8 +196,8 @@ def output_path(
     vignettes and options never collide, e.g. <vignette>.tif or <vignette>_lee5_epsg4326.tif.
     """
     tags = ""
-    if lee_window:
-        tags += f"_lee{lee_window}"
+    if speckle:
+        tags += f"_{speckle.tag}"
     if dst_crs:
         tags += f"_epsg{CRS.from_user_input(dst_crs).to_epsg()}"
     return Path(out_dir) / f"{tiff_name.removesuffix('.tiff')}{tags}.tif"
@@ -204,23 +209,21 @@ def convert_vignette_to_geotiff(
     out_dir: Path | str = S1WV_GEOTIFF_PATH,
     overwrite: bool = False,
     dst_crs: str | None = None,
-    lee_window: int | None = None,
+    speckle: SpeckleFilter | None = None,
 ) -> Path:
     """
     Convert a single downloaded WV vignette (complex SLC measurement .tiff, radar geometry) to a geocoded
     GeoTIFF of GRD-like DN (uint16, 0 = nodata), what Cerulean's model reads from IW GRDH. The annotation and
     calibration XMLs must sit beside it in the .SAFE layout s1wv_dl writes.
-    lee_window (odd, e.g. 5) applies a Lee speckle filter. dst_crs (e.g. "EPSG:4326") warps the output to
-    that CRS; by default it is on the vignette's UTM zone.
+    speckle (e.g. SpeckleFilter("lee", 5)) applies a Lee or Kuan speckle filter. dst_crs (e.g. "EPSG:4326")
+    warps the output to that CRS; by default it is on the vignette's UTM zone.
     """
-    if lee_window is not None and (lee_window < 3 or lee_window % 2 == 0):
-        raise ValueError(f"Lee window must be odd and at least 3, not {lee_window}")
     tiff_path = resolve_tiff(tiff_path)
     paths = sidecar_paths(tiff_path)
     ann = read_annotation(paths["annotation"])
     product_name = tiff_path.parent.parent.name
     stem = tiff_path.name.removesuffix(".tiff")
-    out_path = output_path(tiff_path.name, out_dir, lee_window, dst_crs)
+    out_path = output_path(tiff_path.name, out_dir, speckle, dst_crs)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     if out_path.exists() and not overwrite:
@@ -230,7 +233,7 @@ def convert_vignette_to_geotiff(
     # Write to a partial file so a failed conversion never looks complete
     part = out_path.with_suffix(".tif.part")
     try:
-        dn, looks, enl = grd_dn(tiff_path, paths, ann, lee_window)
+        dn, looks, enl = grd_dn(tiff_path, paths, ann, speckle)
         dn, transform, crs = geocode(dn, ann, looks, dst_crs)
         # Integer DN like GRD's; 0 is nodata, so real pixels are at least 1
         dn = np.where(np.isnan(dn), 0, np.clip(np.round(dn), 1, 65535)).astype("uint16")
@@ -262,9 +265,7 @@ def convert_vignette_to_geotiff(
                 INCIDENCE_ANGLE_DEG=f"{ann['incidence_deg']:.2f}",
                 LOOKS_RANGE_AZIMUTH=f"{looks[1]}x{looks[0]}",
                 UNITS=f"GRD-like DN (amplitude): beta0 = DN^2 / {S1_GRD_BETA0_CALIBRATION:g}^2, as in IW GRDH",
-                SPECKLE_FILTER=f"Lee {lee_window}x{lee_window}, ENL {enl:.1f}"
-                if lee_window
-                else "none",
+                SPECKLE_FILTER=speckle.describe(enl) if speckle else "none",
             )
 
     except Exception:
@@ -286,7 +287,7 @@ def convert_vignettes_to_geotiff(
     out_dir: Path | str = S1WV_GEOTIFF_PATH,
     overwrite: bool = False,
     dst_crs: str | None = None,
-    lee_window: int | None = None,
+    speckle: SpeckleFilter | None = None,
 ) -> list[Path]:
     """
     Convert a list of WV vignettes to GeoTIFFs.
@@ -299,7 +300,7 @@ def convert_vignettes_to_geotiff(
         try:
             tifs.append(
                 convert_vignette_to_geotiff(
-                    tiff_path, remove_slc, out_dir, overwrite, dst_crs, lee_window
+                    tiff_path, remove_slc, out_dir, overwrite, dst_crs, speckle
                 )
             )
 
@@ -358,7 +359,7 @@ def main():
         default=S1WV_GEOTIFF_PATH,
         help=f"Folder to write GeoTIFFs to; created if missing. Defaults to {S1WV_GEOTIFF_PATH}.",
     )
-    add_lee_argument(parser, LEE_WINDOW)
+    add_speckle_arguments(parser, SPECKLE_WINDOW)
 
     args = parser.parse_args()
 
@@ -373,7 +374,7 @@ def main():
             args.out_dir,
             args.overwrite,
             args.crs,
-            args.lee,
+            args.speckle,
         )
 
 
