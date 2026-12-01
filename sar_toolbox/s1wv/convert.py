@@ -11,7 +11,7 @@ from rasterio.warp import calculate_default_transform, reproject
 from rasterio.warp import transform as transform_coords
 
 from sar_toolbox.processing.speckle import SpeckleFilter, add_speckle_arguments
-from sar_toolbox.s1wv.download import read_annotation
+from sar_toolbox.s1wv.annotation import read_annotation
 from sar_toolbox.utils.geometry import epsg_crs, utm_crs
 from sar_toolbox.utils.variables import (
     S1_GRD_BETA0_CALIBRATION,
