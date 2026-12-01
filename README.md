@@ -48,6 +48,7 @@ the interpreter under `.venv`.
   - `speckle.py`: Lee and Kuan speckle filters, used by every converter's `--lee` / `--kuan`; works on linear intensity, ignores NaN (no data), and filters large scenes block by block with no seams. The two smooth uniform areas alike and differ at edges and bright targets: Lee keeps strong targets as they are, while Kuan still pulls them part way towards the local mean (halfway for single-look data, less as the ENL rises), so it smooths more around ships and edges
 - `sar_toolbox/utils/aois.py`: private AOIs (git-ignored)
 - `sar_toolbox/utils/generate_aoi_details.py`: interactive helper that builds an AOI entry
+- `sar_toolbox/utils/raster.py`: GeoTIFF helpers shared by the converters (intensity / dB output, block-wise reprojection)
 - `sar_toolbox/utils/setup.py`: one-time setup; creates `.env`, `sar_toolbox/utils/aois.py`, `archive/`, and the `data/` folders if missing
 - `sar_toolbox/utils/variables.py`: shared constants: ASF settings, data paths, per-product H5 layouts, `.env` loading, JAXA/PALSAR-2 settings, CDSE/Sentinel-1 WV settings
 - `data/`: git-ignored except `.gitkeep`
