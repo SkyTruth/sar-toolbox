@@ -1,17 +1,43 @@
 """
-Settings shared by every sensor: .env loading (and every value read from it), repo paths, AOIs.
+Settings shared by every sensor: .env loading (and every value read from it), repo and data paths, AOIs.
 Each sensor's own settings are in its config.py (sar_toolbox/nisar/config.py, ...); each data provider's
 URLs are in sar_toolbox/providers/.
 """
 
 import os
+import runpy
 from datetime import UTC, datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-# Load variables from the .env file
-load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+# REPO STRUCTURE
+# Run from a clone (uv sync, or pip install -e), the package sits in the repo next to pyproject.toml; installed
+# as a copy (pip install from GitHub), it sits in site-packages and there is no repo
+_PACKAGE_PARENT = Path(__file__).resolve().parents[2]
+REPO_ROOT = _PACKAGE_PARENT if (_PACKAGE_PARENT / "pyproject.toml").is_file() else None
+ARCHIVE_PATH = REPO_ROOT / "archive" if REPO_ROOT else None
+
+# Load variables from a .env in the folder commands are run from, then (from a clone) the repo's .env.
+# Values already set in the environment win, then the first .env that sets them.
+load_dotenv(Path.cwd() / ".env")
+if REPO_ROOT:
+    load_dotenv(REPO_ROOT / ".env")
+
+# DATA FOLDER, for every download, search CSV and GeoTIFF (each sensor uses its own subfolders, see its
+# config.py). Set SAR_TOOLBOX_DATA_DIR to choose it; from a clone it defaults to <repo>/data. An installed copy
+# has no sensible default (it would land inside site-packages), so the folder must be chosen.
+DATA_DIRECTORY_SETTING = "SAR_TOOLBOX_DATA_DIR"
+if os.getenv(DATA_DIRECTORY_SETTING):
+    DATA_DIRECTORY = Path(os.environ[DATA_DIRECTORY_SETTING]).expanduser().resolve()
+elif REPO_ROOT:
+    DATA_DIRECTORY = REPO_ROOT / "data"
+else:
+    raise RuntimeError(
+        f"sar-toolbox needs a folder for its downloads and outputs: set {DATA_DIRECTORY_SETTING} to a folder only "
+        f"sar-toolbox uses, e.g. `export {DATA_DIRECTORY_SETTING}=~/sar-toolbox-data`, or add the line "
+        f"`{DATA_DIRECTORY_SETTING}=~/sar-toolbox-data` to a .env file in the folder you run it from."
+    )
 
 # TOKEN FOR EARTH DATA LOGIN (NISAR via ASF)
 EARTHDATA_TOKEN = os.getenv("EARTHDATA_TOKEN")
@@ -29,11 +55,6 @@ SPECKLE_WINDOW = 5
 # DATE AND TIME (UTC) OF DATA REQUEST
 REQUEST_DATE = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
 
-# REPO STRUCTURE
-REPO_ROOT = Path(__file__).resolve().parents[2]
-ARCHIVE_PATH = REPO_ROOT / "archive"
-DATA_DIRECTORY = REPO_ROOT / "data"
-
 # Define Test AOIs, always available
 SEARCH_AOIS = {
     "wva-test-area": {"bbox": "-82.233966,37.994819,-81.8204,38.254771"},
@@ -44,13 +65,20 @@ SEARCH_AOIS = {
     "s1wv-timor-sea-test-area": {"point": "116.596,-12.772", "buffer_km": 10},
 }
 
-# Import AOIs from git-ignored file (sar_toolbox/utils/aois.py); same names override the test ones
+# Import AOIs from git-ignored file (sar_toolbox/utils/aois.py, in a clone); same names override the test ones
 try:
     from sar_toolbox.utils.aois import SEARCH_AOIS as LOCAL_AOIS
 
     SEARCH_AOIS |= LOCAL_AOIS
 except ImportError:
     pass
+
+# ...and from aois.py in the data folder (where an installed copy keeps them, since it has no repo to put
+# sar_toolbox/utils/aois.py in); same names override both of the above
+DATA_AOIS_PATH = DATA_DIRECTORY / "aois.py"
+if DATA_AOIS_PATH.is_file():
+    # Run the file rather than importing it, so Python doesn't write a __pycache__ into the data folder
+    SEARCH_AOIS |= runpy.run_path(str(DATA_AOIS_PATH))["SEARCH_AOIS"]
 
 # AOIs given as "point" (lon,lat) + "buffer_km" get their bbox from the point; it takes precedence over any "bbox"
 if any("point" in aoi for aoi in SEARCH_AOIS.values()):

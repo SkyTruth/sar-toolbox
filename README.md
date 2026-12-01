@@ -12,7 +12,9 @@ In time, it will hopefully explore access to other less-utilized NASA data produ
 Where possible it prioritizes the use of Rust-based libraries (e.g. polars, pyreqwest, ruff).
 
 
-# Python Environment
+# Python Environment (working in this repo)
+
+To use sar-toolbox from another project or environment instead, see [Installing in another Python environment](#installing-in-another-python-environment).
 
 This project uses `uv` as its default Python environment manager. The checked-in
 environment contract is `pyproject.toml`, `uv.lock`, and `.python-version`.
@@ -41,6 +43,90 @@ In Cursor or VS Code notebooks, choose the Python environment from this repo's
 `.venv`. If prompted for a kernel source, select `Python Environments...`, then
 the interpreter under `.venv`.
 
+# Installing in another Python environment
+
+sar-toolbox can be installed into any Python 3.13+ environment, for example your own project's, and used from the command line or from Python.
+
+## Install
+
+From GitHub, as a regular package:
+
+```bash
+pip install git+https://github.com/SkyTruth/sar-toolbox.git
+# or, in a uv project
+uv add git+https://github.com/SkyTruth/sar-toolbox.git
+```
+
+Add `@<commit, tag or branch>` to the URL to pin a version, e.g. `git+https://github.com/SkyTruth/sar-toolbox.git@main`.
+
+Or from a local clone, in editable mode, if you also want to change the code (edits take effect without reinstalling):
+
+```bash
+git clone https://github.com/SkyTruth/sar-toolbox.git
+pip install -e path/to/sar-toolbox
+# or, in a uv project
+uv add --editable path/to/sar-toolbox
+```
+
+An editable install from a clone behaves exactly like working in the repo: it uses the clone's `.env`, `data/` and `sar_toolbox/utils/aois.py`, so the setup below is optional.
+
+## Set up (installed from GitHub)
+
+1. **Choose a data folder.** Every download, search CSV and GeoTIFF goes here, in one subfolder per sensor and step (`nisar_geotiffs/`, `s1wv_safe_files/`, ...). Pick a folder only sar-toolbox writes to: the `*-access` commands delete each downloaded source scene from their download subfolder once it's converted (unless you pass `--keep-h5` / `--keep-tif` / `--keep-slc`). sar-toolbox never picks a folder by itself. Until one is chosen, every command stops and asks for it.
+
+   Set it, and your logins, in a `.env` file in the folder you run commands from:
+
+   ```bash
+   SAR_TOOLBOX_DATA_DIR=~/sar-toolbox-data
+   EARTHDATA_TOKEN=...   # NISAR; see Set up Earthdata Credentials below
+   CDSE_USERNAME=...     # Sentinel-1 WV downloads; see Set up CDSE Credentials below
+   CDSE_PASSWORD=...
+   ```
+
+   Or set them as environment variables (`export SAR_TOOLBOX_DATA_DIR=~/sar-toolbox-data`), which take precedence over `.env`. A relative path is taken from the folder you run commands from. Only a `.env` in that folder itself is read; sar-toolbox doesn't search parent folders for one.
+
+2. **Create the folders:**
+
+   ```bash
+   sar-setup
+   ```
+
+   This creates each sensor's subfolders and an empty `aois.py` in the data folder. It never overwrites existing files.
+
+3. **Add your AOIs** to `aois.py` in the data folder, in the format described in [Define AOIs](#define-aois). `sar-aoi` prints the bbox for a point and buffer if you need one. The test AOIs listed there are always available too.
+
+## Use
+
+**From the command line.** Every command in this README works the same way once the package is installed (drop the `uv run` prefix, or keep it in a uv project):
+
+| | search | download | convert to GeoTIFF | all three |
+|---|---|---|---|---|
+| NISAR | `nisar-search` | `nisar-download` | `nisar-convert` | `nisar-access` |
+| ALOS-2 PALSAR-2 | `alos2-search` | `alos2-download` | `alos2-convert` | `alos2-access` |
+| Sentinel-1 WV | `s1wv-search` | `s1wv-download` | `s1wv-convert` | `s1wv-access` |
+
+Plus `sar-setup` and `sar-aoi`. Add `--help` to any of them for its options, e.g.:
+
+```bash
+s1wv-access --aoi my-aoi --sd 2025-02-01 --ed 2025-02-28
+```
+
+**From Python.** Each sensor package (`sar_toolbox.nisar`, `sar_toolbox.alos2`, `sar_toolbox.s1wv`) has `search`, `download`, `convert` and `access` modules with the functions behind the commands. For example, to search, download and convert Sentinel-1 WV vignettes:
+
+```python
+from sar_toolbox.s1wv.convert import convert_vignette_to_geotiff
+from sar_toolbox.s1wv.download import download_vignettes
+from sar_toolbox.s1wv.search import search_vignettes
+from sar_toolbox.utils.variables import SEARCH_AOIS
+
+bbox = SEARCH_AOIS["s1wv-timor-sea-test-area"]["bbox"]  # or "min_lon,min_lat,max_lon,max_lat"
+vignettes = search_vignettes(bbox, "2025-02-01", "2025-02-28")  # polars DataFrame; also saved as a CSV
+measurement_files = download_vignettes(vignettes)  # needs the CDSE login
+geotiffs = [convert_vignette_to_geotiff(f) for f in measurement_files]
+```
+
+NISAR and ALOS-2 work the same way, with `search_scenes`, `download_scenes` and `convert_scene_to_geotiff`. Settings such as each sensor's data subfolders and calibration values are in `sar_toolbox.<sensor>.config`.
+
 # Repository Structure
 
 - `sar_toolbox/nisar/`, `sar_toolbox/alos2/`, `sar_toolbox/s1wv/`: one package per sensor, each with `search`, `download`, `convert` (to GeoTIFF) and `access` (all three steps in one command) modules, plus `config.py` for its settings (data folders, calibration, limits), run as modules (see NISAR Data Access, PALSAR-2 Data Access and Sentinel-1 Wave Mode (WV) Data Access)
@@ -53,8 +139,8 @@ the interpreter under `.venv`.
 - `sar_toolbox/utils/generate_aoi_details.py`: interactive helper that builds an AOI entry
 - `sar_toolbox/utils/raster.py`: GeoTIFF helpers shared by the converters (intensity / dB output, block-wise reprojection)
 - `sar_toolbox/utils/setup.py`: one-time setup; creates `.env`, `sar_toolbox/utils/aois.py`, `archive/`, and the `data/` folders if missing
-- `sar_toolbox/utils/variables.py`: settings shared by every sensor: `.env` loading (Earthdata and CDSE logins), repo and data paths, request timestamp, default speckle window, AOIs (each sensor's own settings are in its `config.py`)
-- `data/`: git-ignored except `.gitkeep`
+- `sar_toolbox/utils/variables.py`: settings shared by every sensor: `.env` loading (Earthdata and CDSE logins), repo and data paths (data folder from `SAR_TOOLBOX_DATA_DIR`, default `data/`), request timestamp, default speckle window, AOIs (each sensor's own settings are in its `config.py`)
+- `data/`: git-ignored except `.gitkeep`; the default data folder when working in the repo (set `SAR_TOOLBOX_DATA_DIR` in `.env` to use another)
   - `alos2_geotiffs/`: converted PALSAR-2 gamma0 GeoTIFFs
   - `alos2_granule_files/`: granule CSVs from JAXA S3 searches
   - `alos2_tif_scenes/`: downloaded PALSAR-2 source `.tif` scenes
@@ -103,7 +189,7 @@ uv run ruff format --check .
 ```
 
 # NISAR Data Access
-All commands below must be run from the repository root. `uv sync` installs the `sar_toolbox` package into the environment in editable mode, along with its commands (`nisar-access`, `alos2-search`, `sar-setup`, …; see `[project.scripts]` in `pyproject.toml`), so they and `import sar_toolbox` work from any directory once the environment is active (`uv run <command>`, or just `<command>` with `.venv` activated). Each command is the same as `python -m sar_toolbox.<sensor>.<step>`; `.env` and `data/` are still read from and written to the repository root.
+All commands below must be run from the repository root. `uv sync` installs the `sar_toolbox` package into the environment in editable mode, along with its commands (`nisar-access`, `alos2-search`, `sar-setup`, …; see `[project.scripts]` in `pyproject.toml`), so they and `import sar_toolbox` work from any directory once the environment is active (`uv run <command>`, or just `<command>` with `.venv` activated). Each command is the same as `python -m sar_toolbox.<sensor>.<step>`; `.env` and `data/` are read from and written to the repository root, or set `SAR_TOOLBOX_DATA_DIR` in `.env` to put downloads and outputs in another folder.
 
 ## Set up Earthdata Credentials
 The code in this repo requires an Earthdata access token. Tokens last 60 days. To generate a token follow these steps:
@@ -115,7 +201,7 @@ The code in this repo requires an Earthdata access token. Tokens last 60 days. T
 6. In the `.env` set the `EARTHDATA_TOKEN_DATE` to the date the token was generated
 
 ## Define AOIs
-The search and download features of this repository depend on AOIs, currently defined by bounding boxes. AOI information should be stored in the git-ignored `sar_toolbox/utils/aois.py`. A few test AOIs (wva-test-area, drc-test-area, indian-ocean-test-area, s1wv-timor-sea-test-area) defined in sar_toolbox/utils/variables.py are always available; an AOI in aois.py with the same name overrides them. Entry format, either a bounding box or a point with a buffer:
+The search and download features of this repository depend on AOIs, currently defined by bounding boxes. AOI information should be stored in the git-ignored `sar_toolbox/utils/aois.py` (or, for an installed copy, in `aois.py` in the data folder; see [Installing in another Python environment](#installing-in-another-python-environment)). A few test AOIs (wva-test-area, drc-test-area, indian-ocean-test-area, s1wv-timor-sea-test-area) defined in sar_toolbox/utils/variables.py are always available; an AOI in aois.py with the same name overrides them. Entry format, either a bounding box or a point with a buffer:
 - `"aoi-name": {"bbox": "min_lon,min_lat,max_lon,max_lat"},`
 - `"aoi-name": {"point": "lon,lat", "buffer_km": 10},`: the bbox is computed as a square `buffer_km` around the point (in the point's UTM zone). If an entry has both, the point and buffer take precedence.
 
