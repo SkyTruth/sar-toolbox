@@ -44,6 +44,8 @@ the interpreter under `.venv`.
 # Repository Structure
 
 - `sar_toolbox/nisar/`, `sar_toolbox/alos2/`, `sar_toolbox/s1wv/`: one package per sensor, each with `search`, `download`, `convert` (to GeoTIFF) and `access` (all three steps in one command) modules, run as modules (see NISAR Data Access, PALSAR-2 Data Access and Sentinel-1 Wave Mode (WV) Data Access)
+- `sar_toolbox/providers/`: clients for the archives the data comes from, shared by any sensor they host
+  - `asf.py`: Alaska Satellite Facility search API (used by `nisar.search`)
 - `sar_toolbox/processing/`: image processing usable with any sensor's data (numpy arrays in, numpy arrays out)
   - `speckle.py`: Lee and Kuan speckle filters, used by every converter's `--lee` / `--kuan`; works on linear intensity, ignores NaN (no data), and filters large scenes block by block with no seams. The two smooth uniform areas alike and differ at edges and bright targets: Lee keeps strong targets as they are, while Kuan still pulls them part way towards the local mean (halfway for single-look data, less as the ENL rises), so it smooths more around ships and edges
 - `sar_toolbox/utils/aois.py`: private AOIs (git-ignored)

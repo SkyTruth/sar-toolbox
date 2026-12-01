@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 
 import polars as pl
 
+from sar_toolbox.providers import asf
 from sar_toolbox.utils.variables import (
     ASF_API_BASE,
     ASF_DATA_MATURITY,
@@ -27,9 +28,18 @@ def construct_api_search(
     out: str = ASF_OUT,
     location: str | None = None,
 ) -> pl.DataFrame:
-    api_query_url = f"{url_base}?dataset={dataset}&processingLevel={processing_level}&dataMaturity={data_maturity}&bbox={bbox}&start={start}&end={end}&output={out}"
+    """Search ASF for NISAR granules, save the results to GRANULE_CSV_PATH and print a summary."""
+    df = asf.search_granules(
+        dataset=dataset,
+        processing_level=processing_level,
+        bbox=bbox,
+        start=start,
+        end=end,
+        data_maturity=data_maturity,
+        out=out,
+        url_base=url_base,
+    )
     location_part = f"_{location}" if location is not None else ""
-    df = pl.read_csv(api_query_url)
     df.write_csv(
         GRANULE_CSV_PATH
         / f"{dataset}_{processing_level}{location_part}_granules_{start}-{end}_requestMade{request_info}.{out}"
