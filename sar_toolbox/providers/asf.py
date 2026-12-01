@@ -6,7 +6,8 @@ the results.
 
 import polars as pl
 
-from sar_toolbox.utils.variables import ASF_API_BASE, ASF_OUT
+ASF_API_BASE = "https://api.daac.asf.alaska.edu/services/search/param"
+ASF_OUT = "csv"
 
 
 def search_granules(

@@ -43,7 +43,7 @@ the interpreter under `.venv`.
 
 # Repository Structure
 
-- `sar_toolbox/nisar/`, `sar_toolbox/alos2/`, `sar_toolbox/s1wv/`: one package per sensor, each with `search`, `download`, `convert` (to GeoTIFF) and `access` (all three steps in one command) modules, run as modules (see NISAR Data Access, PALSAR-2 Data Access and Sentinel-1 Wave Mode (WV) Data Access)
+- `sar_toolbox/nisar/`, `sar_toolbox/alos2/`, `sar_toolbox/s1wv/`: one package per sensor, each with `search`, `download`, `convert` (to GeoTIFF) and `access` (all three steps in one command) modules, plus `config.py` for its settings (data folders, calibration, limits), run as modules (see NISAR Data Access, PALSAR-2 Data Access and Sentinel-1 Wave Mode (WV) Data Access)
 - `sar_toolbox/providers/`: clients for the archives the data comes from, shared by any sensor they host
   - `asf.py`: Alaska Satellite Facility search API (used by `nisar.search`)
   - `cdse.py`: Copernicus Data Space Ecosystem login, catalogue search and file downloads (used by `s1wv`)
@@ -53,7 +53,7 @@ the interpreter under `.venv`.
 - `sar_toolbox/utils/generate_aoi_details.py`: interactive helper that builds an AOI entry
 - `sar_toolbox/utils/raster.py`: GeoTIFF helpers shared by the converters (intensity / dB output, block-wise reprojection)
 - `sar_toolbox/utils/setup.py`: one-time setup; creates `.env`, `sar_toolbox/utils/aois.py`, `archive/`, and the `data/` folders if missing
-- `sar_toolbox/utils/variables.py`: shared constants: ASF settings, data paths, per-product H5 layouts, `.env` loading, JAXA/PALSAR-2 settings, CDSE/Sentinel-1 WV settings
+- `sar_toolbox/utils/variables.py`: settings shared by every sensor: `.env` loading (Earthdata and CDSE logins), repo and data paths, request timestamp, default speckle window, AOIs (each sensor's own settings are in its `config.py`)
 - `data/`: git-ignored except `.gitkeep`
   - `alos2_geotiffs/`: converted PALSAR-2 gamma0 GeoTIFFs
   - `alos2_granule_files/`: granule CSVs from JAXA S3 searches
@@ -161,7 +161,7 @@ For GCOV, the switch is the number of pixels read: output pixels (crop or full s
 | Frequency A | ~4 Mpx: read remotely (~15 s/scene) | ~1,100 Mpx: download whole `.h5` (~80-100 s/scene) |
 | Frequency B | ~0.06 Mpx: read remotely (~6 s/scene) | ~18 Mpx: read remotely (~12 s/scene) |
 
-Remote reads are many small sequential requests, so their time grows with the pixels read: about 10 s + 0.9 s per million pixels (a 50 km AOI at frequency A is ~25 Mpx, ~40 s), versus ~80-100 s to download a whole `.h5` whatever is used from it. The crossover is near 80 Mpx; the 60 Mpx limit is `NISAR_REMOTE_MAX_PIXELS` in `sar_toolbox/utils/variables.py`. Times are from test scenes at ~65 MB/s. Other products read crops remotely and download full scenes. If a scene's `.h5` is already in `data/nisar_h5_scenes/` (e.g. from `--keep-h5`), it is used instead, and deleted afterwards unless `--keep-h5` is given.
+Remote reads are many small sequential requests, so their time grows with the pixels read: about 10 s + 0.9 s per million pixels (a 50 km AOI at frequency A is ~25 Mpx, ~40 s), versus ~80-100 s to download a whole `.h5` whatever is used from it. The crossover is near 80 Mpx; the 60 Mpx limit is `NISAR_REMOTE_MAX_PIXELS` in `sar_toolbox/nisar/config.py`. Times are from test scenes at ~65 MB/s. Other products read crops remotely and download full scenes. If a scene's `.h5` is already in `data/nisar_h5_scenes/` (e.g. from `--keep-h5`), it is used instead, and deleted afterwards unless `--keep-h5` is given.
 
 ### Step-by-step runs
 
@@ -201,7 +201,7 @@ ALOS-2 PALSAR-2 ScanSAR L2.2 scenes (Aug 2014 to present) are read from JAXA's p
 
 JAXA's free ScanSAR archive mostly covers tropical land, coasts and polar regions; open ocean and much of the US, Europe and the Middle East are rarely or never observed, so an empty search is common outside those areas.
 
-Any product or figure using this data must credit JAXA (see: `ALOS2_ATTRIBUTION` in `sar_toolbox/utils/variables.py`).
+Any product or figure using this data must credit JAXA (see: `ALOS2_ATTRIBUTION` in `sar_toolbox/alos2/config.py`).
 
 ## Beam Modes
 - `WBD`, `WWD`, `VBD`: HH and HV
@@ -227,7 +227,7 @@ Flags:
 - `--overwrite`: reconvert even if the GeoTIFF already exists (e.g. after changing an AOI's bbox or `buffer_km`)
 - `--workers N`: scenes processed in parallel (default 4, and recommend limiting to 4 or less). Speeds up remote reads; whole-file downloads share bandwidth.
 
-How the data is fetched: JAXA's L2.2 files are Cloud-Optimized GeoTIFFs (~400 MB per polarization), so with `--crop` only the tiles covering the AOI are read over HTTP instead of downloading whole files, as long as the crop is ≤ 50 Mpx per file (~175 km box at 25 m; `ALOS2_REMOTE_MAX_PIXELS` in `sar_toolbox/utils/variables.py`). A 20 km AOI takes ~1.5 s per scene for HH + HV + mask, versus ~35 s to download the whole files (JAXA's bucket downloaded at ~24 MB/s in testing). The mask (~1 MB) is always downloaded whole. Uncropped scenes, and crops above the limit, download whole files. If a source `.tif` is already in `data/alos2_tif_scenes/` (e.g. from `--keep-tif`), it is used instead, and deleted afterwards unless `--keep-tif` is given.
+How the data is fetched: JAXA's L2.2 files are Cloud-Optimized GeoTIFFs (~400 MB per polarization), so with `--crop` only the tiles covering the AOI are read over HTTP instead of downloading whole files, as long as the crop is ≤ 50 Mpx per file (~175 km box at 25 m; `ALOS2_REMOTE_MAX_PIXELS` in `sar_toolbox/alos2/config.py`). A 20 km AOI takes ~1.5 s per scene for HH + HV + mask, versus ~35 s to download the whole files (JAXA's bucket downloaded at ~24 MB/s in testing). The mask (~1 MB) is always downloaded whole. Uncropped scenes, and crops above the limit, download whole files. If a source `.tif` is already in `data/alos2_tif_scenes/` (e.g. from `--keep-tif`), it is used instead, and deleted afterwards unless `--keep-tif` is given.
 
 ### Step-by-step runs
 
@@ -265,7 +265,7 @@ Sentinel-1's Wave mode images the open ocean in small "vignettes" of about 20 ×
 
 Each WV product holds up to ~180 vignettes and is several GB, so only the vignettes that intersect the AOI are downloaded (~85–110 MB each), then multilooked and geocoded. Because the vignettes are far apart, a small AOI is often missed entirely; a larger AOI or longer date range helps.
 
-Any product or figure using this data must credit Copernicus (see: `S1WV_ATTRIBUTION` in `sar_toolbox/utils/variables.py`).
+Any product or figure using this data must credit Copernicus (see: `S1WV_ATTRIBUTION` in `sar_toolbox/s1wv/config.py`).
 
 ## Set up CDSE Credentials
 Searching needs no login; downloading needs a free CDSE account (https://dataspace.copernicus.eu/). Add your `CDSE_USERNAME` and `CDSE_PASSWORD` to `.env`. CDSE locks an account for a while after many logins in quick succession, so each run logs in once and reuses (and refreshes) that token for every download.
@@ -277,7 +277,7 @@ Searching needs no login; downloading needs a free CDSE account (https://dataspa
 2. **Scale to GRD-like DN.** Both GRD and WV SLC convert DN to β⁰ (radar brightness) with a single constant: β⁰ = DN² / A². So DN_GRD = √(multilooked |SLC|²) × A_GRD / A_SLC, with A_GRD = `S1_GRD_BETA0_CALIBRATION` (474, IW GRDH) and A_SLC from the vignette's calibration file (1001.15 in 2025 files). As in GRD, thermal noise is left in.
 3. **Geocode** onto a north-up UTM grid with `S1WV_PIXEL_SIZE_M` (20 m) pixels, using a thin-plate spline through the annotation's tie points (sea level, so no terrain correction). Written as uint16 with 0 as nodata, like GRD, and named after the vignette's measurement file, e.g. `s1a-wv1-slc-vv-…-001.tif`.
 
-Optional speckle filter, **`--lee [WINDOW]`** or **`--kuan [WINDOW]`** (adds e.g. `_lee5` or `_kuan5` to the file name): a Lee or Kuan filter on linear intensity, in radar geometry before taking the amplitude and geocoding. Neither GRD nor Cerulean filters speckle, so it moves vignettes away from what the model was trained on. It needs the speckle level, as an equivalent number of looks (ENL). The nominal multilook count overstates it because neighbouring SLC pixels are correlated, so ENL is `S1WV_SPECKLE_ENL_FRACTION` (0.35) × the looks (~9 for a WV1 vignette's 5×5); change it in `sar_toolbox/utils/variables.py` (lower smooths more). On test WV1 vignettes, a 5×5 Kuan filter cut speckle about 3× and kept vessel peaks (~0.5 dB lower), but it also damps real swell at wavelengths under ~300 m and partly fills in dark features such as wakes (and so slicks).
+Optional speckle filter, **`--lee [WINDOW]`** or **`--kuan [WINDOW]`** (adds e.g. `_lee5` or `_kuan5` to the file name): a Lee or Kuan filter on linear intensity, in radar geometry before taking the amplitude and geocoding. Neither GRD nor Cerulean filters speckle, so it moves vignettes away from what the model was trained on. It needs the speckle level, as an equivalent number of looks (ENL). The nominal multilook count overstates it because neighbouring SLC pixels are correlated, so ENL is `S1WV_SPECKLE_ENL_FRACTION` (0.35) × the looks (~9 for a WV1 vignette's 5×5); change it in `sar_toolbox/s1wv/config.py` (lower smooths more). On test WV1 vignettes, a 5×5 Kuan filter cut speckle about 3× and kept vessel peaks (~0.5 dB lower), but it also damps real swell at wavelengths under ~300 m and partly fills in dark features such as wakes (and so slicks).
 
 Brightness compared with IW GRD: WV2 (~37°) is inside IW's incidence range (30–46°), and its GRD-like DN on open ocean (median ~75–115 in tests) matches IW's. WV1 (~24°) is steeper than any part of an IW swath, so the sea is much brighter (median DN ~220–310) and often above 255, where Cerulean's 0–255 rescale clips it; slicks also show less contrast at WV1's incidence. A few products are HH rather than VV; see the `Polarization` column of the search CSV.
 

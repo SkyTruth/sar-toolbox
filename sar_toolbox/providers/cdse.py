@@ -16,12 +16,15 @@ from pathlib import Path
 from pyreqwest.client import SyncClientBuilder
 
 from sar_toolbox.utils.variables import (
-    CDSE_CATALOGUE_URL,
-    CDSE_DOWNLOAD_URL,
     CDSE_PASSWORD,
-    CDSE_TOKEN_URL,
     CDSE_USERNAME,
 )
+
+CDSE_CATALOGUE_URL = "https://catalogue.dataspace.copernicus.eu/odata/v1"
+CDSE_DOWNLOAD_URL = "https://download.dataspace.copernicus.eu/odata/v1"
+CDSE_TOKEN_URL = "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token"
+# CDSE allows at most 4 concurrent downloads per user
+CDSE_MAX_DOWNLOADS = 4
 
 REDIRECTS = (301, 302, 303, 307, 308)
 

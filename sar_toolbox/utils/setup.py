@@ -12,18 +12,24 @@ Creates any files or directories that are missing (or needed .git-ignores). Will
 import shutil
 from pathlib import Path
 
-from sar_toolbox.utils.variables import (
+from sar_toolbox.alos2.config import (
     ALOS2_GEOTIFF_PATH,
     ALOS2_GRANULE_CSV_PATH,
     ALOS2_TIF_PATH,
-    ARCHIVE_PATH,
-    GRANULE_CSV_PATH,
+)
+from sar_toolbox.nisar.config import (
     NISAR_GEOTIFF_PATH,
+    NISAR_GRANULE_CSV_PATH,
     NISAR_H5_PATH,
-    REPO_ROOT,
+)
+from sar_toolbox.s1wv.config import (
     S1WV_GEOTIFF_PATH,
     S1WV_GRANULE_CSV_PATH,
     S1WV_SAFE_PATH,
+)
+from sar_toolbox.utils.variables import (
+    ARCHIVE_PATH,
+    REPO_ROOT,
 )
 
 AOIS_TEMPLATE = """\
@@ -57,7 +63,7 @@ def make_aois() -> None:
 def make_dirs() -> None:
     for folder in (
         ARCHIVE_PATH,
-        GRANULE_CSV_PATH,
+        NISAR_GRANULE_CSV_PATH,
         NISAR_H5_PATH,
         NISAR_GEOTIFF_PATH,
         ALOS2_GRANULE_CSV_PATH,

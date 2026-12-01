@@ -8,17 +8,19 @@ from pyreqwest.client import SyncClientBuilder
 from pyreqwest.exceptions import RequestError
 from tqdm import tqdm
 
+from sar_toolbox.alos2.config import (
+    ALOS2_GEOTIFF_PATH,
+    ALOS2_MODES,
+    ALOS2_PIXEL_SIZE_M,
+    ALOS2_REMOTE_MAX_PIXELS,
+    ALOS2_TIF_PATH,
+)
 from sar_toolbox.alos2.convert import convert_scene_to_geotiff
 from sar_toolbox.alos2.download import URL_COLUMNS, download_scene, file_name
 from sar_toolbox.alos2.search import search_scenes
 from sar_toolbox.processing.speckle import add_speckle_arguments
 from sar_toolbox.utils.geometry import crop_pixels, epsg_crs
 from sar_toolbox.utils.variables import (
-    ALOS2_GEOTIFF_PATH,
-    ALOS2_MODES,
-    ALOS2_PIXEL_SIZE_M,
-    ALOS2_REMOTE_MAX_PIXELS,
-    ALOS2_TIF_PATH,
     SEARCH_AOIS,
     SPECKLE_WINDOW,
 )

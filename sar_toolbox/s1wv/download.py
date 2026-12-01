@@ -9,12 +9,12 @@ from pyreqwest.exceptions import RequestError
 from sar_toolbox.providers import cdse
 from sar_toolbox.providers.cdse import CdseAuth
 from sar_toolbox.s1wv.annotation import read_annotation
-from sar_toolbox.utils.geometry import haversine_km
-from sar_toolbox.utils.variables import (
+from sar_toolbox.s1wv.config import (
     S1WV_GRANULE_CSV_PATH,
     S1WV_MAX_PAIRING_OFFSET_KM,
     S1WV_SAFE_PATH,
 )
+from sar_toolbox.utils.geometry import haversine_km
 
 
 def read_df(granule_csv: str):

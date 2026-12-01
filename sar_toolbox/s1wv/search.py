@@ -7,11 +7,13 @@ from pyreqwest.client import SyncClientBuilder
 from shapely.geometry import Polygon, box, shape
 
 from sar_toolbox.providers import cdse
+from sar_toolbox.s1wv.config import (
+    S1WV_GRANULE_CSV_PATH,
+    S1WV_PRODUCT_TYPE,
+)
 from sar_toolbox.utils.geometry import centre_lon_lat, unwrap_antimeridian
 from sar_toolbox.utils.variables import (
     REQUEST_DATE,
-    S1WV_GRANULE_CSV_PATH,
-    S1WV_PRODUCT_TYPE,
     SEARCH_AOIS,
 )
 

@@ -8,20 +8,22 @@ from pyreqwest.client import SyncClientBuilder
 from pyreqwest.exceptions import RequestError
 from tqdm import tqdm
 
-from sar_toolbox.nisar.convert import convert_scene_to_geotiff
-from sar_toolbox.nisar.download import download_scene
-from sar_toolbox.nisar.search import search_scenes
-from sar_toolbox.processing.speckle import add_speckle_arguments
-from sar_toolbox.utils.geometry import crop_pixels, epsg_crs
-from sar_toolbox.utils.variables import (
-    ASF_DEFAULT_PROCESSING_LEVEL,
-    EARTHDATA_TOKEN,
+from sar_toolbox.nisar.config import (
+    NISAR_DEFAULT_PROCESSING_LEVEL,
     NISAR_GCOV_PIXEL_SIZE_M,
     NISAR_GCOV_SCENE_SIZE_M,
     NISAR_GEOTIFF_PATH,
     NISAR_H5_PATH,
     NISAR_PROCESSING_INFO,
     NISAR_REMOTE_MAX_PIXELS,
+)
+from sar_toolbox.nisar.convert import convert_scene_to_geotiff
+from sar_toolbox.nisar.download import download_scene
+from sar_toolbox.nisar.search import search_scenes
+from sar_toolbox.processing.speckle import add_speckle_arguments
+from sar_toolbox.utils.geometry import crop_pixels, epsg_crs
+from sar_toolbox.utils.variables import (
+    EARTHDATA_TOKEN,
     SEARCH_AOIS,
     SPECKLE_WINDOW,
 )
@@ -97,7 +99,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--product",
-        default=ASF_DEFAULT_PROCESSING_LEVEL,
+        default=NISAR_DEFAULT_PROCESSING_LEVEL,
         choices=sorted(NISAR_PROCESSING_INFO),
     )
     parser.add_argument(
