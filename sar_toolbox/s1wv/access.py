@@ -10,16 +10,12 @@ from pyreqwest.exceptions import RequestError
 from tqdm import tqdm
 
 from sar_toolbox.processing.speckle import add_speckle_arguments
+from sar_toolbox.providers.cdse import CdseAuth, cdse_client
 from sar_toolbox.s1wv.convert import (
     convert_vignette_to_geotiff,
     output_path,
 )
-from sar_toolbox.s1wv.download import (
-    CdseAuth,
-    cdse_client,
-    download_vignette,
-    resolve_vignette,
-)
+from sar_toolbox.s1wv.download import download_vignette, resolve_vignette
 from sar_toolbox.s1wv.search import construct_cdse_search
 from sar_toolbox.utils.geometry import epsg_crs
 from sar_toolbox.utils.variables import (

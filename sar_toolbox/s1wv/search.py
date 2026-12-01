@@ -6,9 +6,9 @@ import shapely
 from pyreqwest.client import SyncClientBuilder
 from shapely.geometry import Polygon, box, shape
 
+from sar_toolbox.providers import cdse
 from sar_toolbox.utils.geometry import centre_lon_lat, unwrap_antimeridian
 from sar_toolbox.utils.variables import (
-    CDSE_CATALOGUE_URL,
     REQUEST_DATE,
     S1WV_GRANULE_CSV_PATH,
     S1WV_PRODUCT_TYPE,
@@ -31,7 +31,6 @@ SCHEMA = {
     "Center Lat": pl.Float64,
     "Footprint WKT": pl.String,
 }
-PAGE_SIZE = 1000  # CDSE's maximum $top
 
 
 def odata_filter(aoi: Polygon, start: date, end: date) -> str:
@@ -45,34 +44,6 @@ def odata_filter(aoi: Polygon, start: date, end: date) -> str:
         f" and ContentDate/Start ge {start.isoformat()}T00:00:00.000Z"
         f" and ContentDate/Start lt {end_exclusive.isoformat()}T00:00:00.000Z"
     )
-
-
-def search_products(client, aoi: Polygon, start: date, end: date) -> list[dict]:
-    """Every matching product (with its attributes), following CDSE's paging."""
-    products: list[dict] = []
-    query = {
-        "$filter": odata_filter(aoi, start, end),
-        "$expand": "Attributes",
-        "$orderby": "ContentDate/Start asc",
-        "$top": str(PAGE_SIZE),
-    }
-    skip = 0
-    while True:
-        resp = (
-            client.get(f"{CDSE_CATALOGUE_URL}/Products")
-            .query(query | {"$skip": str(skip)})
-            .build()
-            .send()
-        )
-        if resp.status != 200:
-            raise RuntimeError(
-                f"{resp.status} from the CDSE catalogue: {resp.text()[:300]}"
-            )
-        page = resp.json()["value"]
-        products += page
-        if len(page) < PAGE_SIZE:
-            return products
-        skip += PAGE_SIZE
 
 
 def dedupe_reprocessed(products: list[dict]) -> list[dict]:
@@ -129,8 +100,9 @@ def construct_cdse_search(
     aoi = box(min_lon, min_lat, max_lon, max_lat)
 
     with SyncClientBuilder().timeout(timedelta(seconds=120)).build() as client:
-        products = search_products(
-            client, aoi, date.fromisoformat(start), date.fromisoformat(end)
+        products = cdse.search_products(
+            client,
+            odata_filter(aoi, date.fromisoformat(start), date.fromisoformat(end)),
         )
     products = dedupe_reprocessed(products)
 
