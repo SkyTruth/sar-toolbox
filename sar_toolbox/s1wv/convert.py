@@ -51,7 +51,7 @@ def sidecar_paths(tiff_path: Path) -> dict[str, Path]:
     for kind, path in paths.items():
         if not path.exists():
             raise FileNotFoundError(
-                f"{kind} file {path} not found; download the vignette with sar_toolbox.s1wv.download"
+                f"{kind} file {path} not found; download the vignette with s1wv-download"
             )
     return paths
 

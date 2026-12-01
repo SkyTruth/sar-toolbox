@@ -1,7 +1,7 @@
 """
 One-time repo setup. Run from the repo root:
 
-    uv run python -m sar_toolbox.utils.setup
+    uv run sar-setup
 
 Creates any files or directories that are missing (or needed .git-ignores). Will NOT overwrite any pre-existing versions.
 - .env (copied from .env.default)

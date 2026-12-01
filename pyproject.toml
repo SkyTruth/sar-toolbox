@@ -21,6 +21,24 @@ dependencies = [
     "tqdm>=4.70.0",
 ]
 
+# Shell commands installed by `uv sync` (run as e.g. `uv run alos2-access ...`); each calls that module's main(),
+# so `python -m sar_toolbox.<sensor>.<step>` still works too
+[project.scripts]
+nisar-search = "sar_toolbox.nisar.search:main"
+nisar-download = "sar_toolbox.nisar.download:main"
+nisar-convert = "sar_toolbox.nisar.convert:main"
+nisar-access = "sar_toolbox.nisar.access:main"
+alos2-search = "sar_toolbox.alos2.search:main"
+alos2-download = "sar_toolbox.alos2.download:main"
+alos2-convert = "sar_toolbox.alos2.convert:main"
+alos2-access = "sar_toolbox.alos2.access:main"
+s1wv-search = "sar_toolbox.s1wv.search:main"
+s1wv-download = "sar_toolbox.s1wv.download:main"
+s1wv-convert = "sar_toolbox.s1wv.convert:main"
+s1wv-access = "sar_toolbox.s1wv.access:main"
+sar-setup = "sar_toolbox.utils.setup:main"
+sar-aoi = "sar_toolbox.utils.generate_aoi_details:main"
+
 [dependency-groups]
 dev = [
     "jupyterlab>=4.6.4",

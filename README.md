@@ -1,7 +1,7 @@
 # About
 This is a toolbox for searching, downloading, and accessing NISAR data. It began as a local, proof-of-concept exploration of NISAR data. In its current state, it is intended to assist in SkyTruth's incident response work, to facilitate the incorporation of NISAR data into workflows that currently utilize Sentinel-1 or Sentinel-2 imagery.
 
-A general note on the NISAR data processing described below, nisar_access defaults to Frequency B products. These are lower resolution, and also substantially smaller than Frequency A data. The suggested workflow is to search and evaluate on Frequency B data, and only download the Frequency A as needed.
+A general note on the NISAR data processing described below, `nisar-access` defaults to Frequency B products. These are lower resolution, and also substantially smaller than Frequency A data. The suggested workflow is to search and evaluate on Frequency B data, and only download the Frequency A as needed.
 
 It also supports ALOS-2 PALSAR-2 ScanSAR L2.2 imagery from JAXA's public S3 bucket (no login needed); see PALSAR-2 Data Access below.
 
@@ -26,7 +26,7 @@ uv sync --locked
 
 2. Create all local, git-ignored files and directories (can be re-run, will not overwrite any already existing files/dirs).
 ```bash
-uv run python -m sar_toolbox.utils.setup
+uv run sar-setup
 ```
 This creates `.env` (from `.env.default`), an empty `sar_toolbox/utils/aois.py`, `archive/`, and the `data/nisar_*`, `data/alos2_*` and `data/s1wv_*` folders.
 
@@ -103,7 +103,7 @@ uv run ruff format --check .
 ```
 
 # NISAR Data Access
-All commands below must be run from the repository root. `uv sync` installs the `sar_toolbox` package into the environment in editable mode, so `python -m sar_toolbox.…` and `import sar_toolbox` work from any directory once the environment is active; `.env` and `data/` are still read from and written to the repository root.
+All commands below must be run from the repository root. `uv sync` installs the `sar_toolbox` package into the environment in editable mode, along with its commands (`nisar-access`, `alos2-search`, `sar-setup`, …; see `[project.scripts]` in `pyproject.toml`), so they and `import sar_toolbox` work from any directory once the environment is active (`uv run <command>`, or just `<command>` with `.venv` activated). Each command is the same as `python -m sar_toolbox.<sensor>.<step>`; `.env` and `data/` are still read from and written to the repository root.
 
 ## Set up Earthdata Credentials
 The code in this repo requires an Earthdata access token. Tokens last 60 days. To generate a token follow these steps:
@@ -121,19 +121,19 @@ The search and download features of this repository depend on AOIs, currently de
 
 You can append the file directly following that format, or you can run the following code to generate one from bounds or a point plus a km buffer:
 ```bash
-uv run python -m sar_toolbox.utils.generate_aoi_details
+uv run sar-aoi
 ```
 
 ## Products
-`sar_toolbox.nisar.access` and the GeoTIFF conversion support `GSLC`, `GCOV` (default), `GUNW`, `SME2`.
+`nisar-access` and the GeoTIFF conversion support `GSLC`, `GCOV` (default), `GUNW`, `SME2`.
 - `--db` applies to GSLC/GCOV only.
-- `sar_toolbox.nisar.search` will also accept `GOFF` (search only; not currently supported by the geotiff conversion).
+- `nisar-search` will also accept `GOFF` (search only; not currently supported by the geotiff conversion).
 
 
 ## Search, download, and convert NISAR data
 
 ```bash
-uv run python -m sar_toolbox.nisar.access --aoi AOI_NAME --sd YYYY-MM-DD --ed YYYY-MM-DD
+uv run nisar-access --aoi AOI_NAME --sd YYYY-MM-DD --ed YYYY-MM-DD
 ```
 Flags:
 - `--product`
@@ -152,7 +152,7 @@ Flags:
 - `--overwrite`: reconvert even if the GeoTIFF already exists (e.g. after changing an AOI's bbox or `buffer_km`)
 - `--workers N`: scenes processed in parallel (default 4, and recommend limiting to 4 or less). Speeds up remote reads near-linearly; whole-file downloads share bandwidth, so they gain little, and each needs ~6 GB of disk at once.
 
-How the data is fetched: each `.h5` is several GB, but `nisar_access` only needs one band from it. When that band is small, it is read directly from ASF over HTTP instead of downloading the whole file:
+How the data is fetched: each `.h5` is several GB, but `nisar-access` only needs one band from it. When that band is small, it is read directly from ASF over HTTP instead of downloading the whole file:
 
 For GCOV, the switch is the number of pixels read: output pixels (crop or full scene, at 10 m for frequency A or 80 m for B) × number of polarizations. Up to 60 Mpx the bands are read remotely; above that the whole `.h5` is downloaded.
 
@@ -167,20 +167,20 @@ Remote reads are many small sequential requests, so their time grows with the pi
 
 1. Search the ASF API. Writes a CSV file to `data/nisar_granule_files/`.
     ```bash
-    uv run python -m sar_toolbox.nisar.search --processing-level PROCESSING_LEVEL --aoi AOI_NAME --sd YYYY-MM-DD --ed YYYY-MM-DD
+    uv run nisar-search --processing-level PROCESSING_LEVEL --aoi AOI_NAME --sd YYYY-MM-DD --ed YYYY-MM-DD
     ```
     OR use an ad-hoc bbox, with an optional `--location` label in the filename:
     ```bash
-    uv run python -m sar_toolbox.nisar.search --processing-level PROCESSING_LEVEL --bbox 'MIN_LON,MIN_LAT,MAX_LON,MAX_LAT' --location LABEL --sd YYYY-MM-DD --ed YYYY-MM-DD
+    uv run nisar-search --processing-level PROCESSING_LEVEL --bbox 'MIN_LON,MIN_LAT,MAX_LON,MAX_LAT' --location LABEL --sd YYYY-MM-DD --ed YYYY-MM-DD
     ```
 2. Download the NISAR H5 scenes in `data/nisar_h5_scenes/`. Scenes already on disk are skipped.
     ```bash
-    uv run python -m sar_toolbox.nisar.download --granule-file GRANULE_LIST.csv
+    uv run nisar-download --granule-file GRANULE_LIST.csv
     ```
     `--granule-file` is required; a bare filename is looked up in `data/nisar_granule_files/`. `--granule NAME [NAME ...]` downloads only those granules from the CSV.
 3. Convert H5 to GeoTIFF in `data/nisar_geotiffs/`.
     ```bash
-    uv run python -m sar_toolbox.nisar.convert --h5 PATH/TO/H5_FILE.h5 [H5_FILE2.h5 ...]
+    uv run nisar-convert --h5 PATH/TO/H5_FILE.h5 [H5_FILE2.h5 ...]
     ```
     Flags:
     - `--polarization`
@@ -211,7 +211,7 @@ Any product or figure using this data must credit JAXA (see: `ALOS2_ATTRIBUTION`
 ## Search, download, and convert PALSAR-2 data
 
 ```bash
-uv run python -m sar_toolbox.alos2.access --aoi AOI_NAME --sd YYYY-MM-DD --ed YYYY-MM-DD
+uv run alos2-access --aoi AOI_NAME --sd YYYY-MM-DD --ed YYYY-MM-DD
 ```
 Flags:
 - `--mode MODE [MODE ...]`: only these beam modes (defaults to all)
@@ -233,26 +233,26 @@ How the data is fetched: JAXA's L2.2 files are Cloud-Optimized GeoTIFFs (~400 MB
 
 1. Search JAXA's S3 archive. Writes a CSV file to `data/alos2_granule_files/`.
     ```bash
-    uv run python -m sar_toolbox.alos2.search --aoi AOI_NAME --sd YYYY-MM-DD --ed YYYY-MM-DD
+    uv run alos2-search --aoi AOI_NAME --sd YYYY-MM-DD --ed YYYY-MM-DD
     ```
     OR use an ad-hoc bbox, with an optional `--location` label in the filename:
     ```bash
-    uv run python -m sar_toolbox.alos2.search --bbox 'MIN_LON,MIN_LAT,MAX_LON,MAX_LAT' --location LABEL --sd YYYY-MM-DD --ed YYYY-MM-DD
+    uv run alos2-search --bbox 'MIN_LON,MIN_LAT,MAX_LON,MAX_LAT' --location LABEL --sd YYYY-MM-DD --ed YYYY-MM-DD
     ```
     `--mode MODE [MODE ...]` limits the search to those beam modes.
 2. Download the PALSAR-2 scenes to `data/alos2_tif_scenes/`. Scenes already on disk are skipped.
     ```bash
-    uv run python -m sar_toolbox.alos2.download --granule-file GRANULE_LIST.csv
+    uv run alos2-download --granule-file GRANULE_LIST.csv
     ```
     `--granule-file` is required; a bare filename is looked up in `data/alos2_granule_files/`. `--granule NAME [NAME ...]` downloads only those granules from the CSV. `--polarization` (can also be declared as `--pol`) picks `HH` and/or `HV` (defaults to both). `--mask` also downloads each scene's `_MSK.tif`, needed for `--mask` at conversion.
 3. Convert the source tifs (DN) to calibrated gamma0 GeoTIFFs in `data/alos2_geotiffs/`. A bare filename is looked up in `data/alos2_tif_scenes/`.
     ```bash
-    uv run python -m sar_toolbox.alos2.convert --tif SCENE_HH_SLP.tif [SCENE_HV_SLP.tif ...]
+    uv run alos2-convert --tif SCENE_HH_SLP.tif [SCENE_HV_SLP.tif ...]
     ```
     Flags:
     - `--db`
     - `--lee [WINDOW]` or `--kuan [WINDOW]`: speckle filter, as above
-    - `--mask`: needs the scene's `_MSK.tif` (download it with `sar_toolbox.alos2.download --mask`)
+    - `--mask`: needs the scene's `_MSK.tif` (download it with `alos2-download --mask`)
     - `--bbox MIN_LON MIN_LAT MAX_LON MAX_LAT --aoi-name NAME`: crop, required with bbox
     - `--remove-tif`
     - `--out-dir`
@@ -271,7 +271,7 @@ Any product or figure using this data must credit Copernicus (see: `S1WV_ATTRIBU
 Searching needs no login; downloading needs a free CDSE account (https://dataspace.copernicus.eu/). Add your `CDSE_USERNAME` and `CDSE_PASSWORD` to `.env`. CDSE locks an account for a while after many logins in quick succession, so each run logs in once and reuses (and refreshes) that token for every download.
 
 ## Processing
-`s1wv_convert_to_tiff` makes each vignette match what [Cerulean](https://github.com/SkyTruth/cerulean-cloud)'s model reads from Sentinel-1 IW GRDH: raw GRD digital numbers (DN), with no calibration, noise removal or speckle filtering.
+`s1wv-convert` makes each vignette match what [Cerulean](https://github.com/SkyTruth/cerulean-cloud)'s model reads from Sentinel-1 IW GRDH: raw GRD digital numbers (DN), with no calibration, noise removal or speckle filtering.
 
 1. **Multilook** |SLC|² to about IW GRDH resolution (`S1WV_GRD_RESOLUTION_M`, 20 m ground range × 22 m azimuth). Looks come from each vignette's pixel spacing, so WV1 gets fewer range looks than WV2.
 2. **Scale to GRD-like DN.** Both GRD and WV SLC convert DN to β⁰ (radar brightness) with a single constant: β⁰ = DN² / A². So DN_GRD = √(multilooked |SLC|²) × A_GRD / A_SLC, with A_GRD = `S1_GRD_BETA0_CALIBRATION` (474, IW GRDH) and A_SLC from the vignette's calibration file (1001.15 in 2025 files). As in GRD, thermal noise is left in.
@@ -284,7 +284,7 @@ Brightness compared with IW GRD: WV2 (~37°) is inside IW's incidence range (30�
 ## Search, download, and convert WV data
 
 ```bash
-uv run python -m sar_toolbox.s1wv.access --aoi AOI_NAME --sd YYYY-MM-DD --ed YYYY-MM-DD
+uv run s1wv-access --aoi AOI_NAME --sd YYYY-MM-DD --ed YYYY-MM-DD
 ```
 Writes GRD-like DN (see Processing above). Flags:
 - `--lee [WINDOW]` or `--kuan [WINDOW]`: apply a Lee or Kuan speckle filter, with an optional odd window size (default 5, i.e. 5×5)
@@ -300,20 +300,20 @@ Vignettes whose GeoTIFF already exists are skipped without downloading. Vignette
 
 1. Search the CDSE catalogue. Writes a CSV file, one row per vignette intersecting the AOI, to `data/s1wv_granule_files/`.
     ```bash
-    uv run python -m sar_toolbox.s1wv.search --aoi AOI_NAME --sd YYYY-MM-DD --ed YYYY-MM-DD
+    uv run s1wv-search --aoi AOI_NAME --sd YYYY-MM-DD --ed YYYY-MM-DD
     ```
     OR use an ad-hoc bbox, with an optional `--location` label in the filename:
     ```bash
-    uv run python -m sar_toolbox.s1wv.search --bbox 'MIN_LON,MIN_LAT,MAX_LON,MAX_LAT' --location LABEL --sd YYYY-MM-DD --ed YYYY-MM-DD
+    uv run s1wv-search --bbox 'MIN_LON,MIN_LAT,MAX_LON,MAX_LAT' --location LABEL --sd YYYY-MM-DD --ed YYYY-MM-DD
     ```
 2. Download the vignettes to `data/s1wv_safe_files/<product>/`, laid out like the product's `.SAFE` (measurement `.tiff` plus its annotation and calibration XMLs). Files already on disk are skipped.
     ```bash
-    uv run python -m sar_toolbox.s1wv.download --granule-file VIGNETTE_LIST.csv
+    uv run s1wv-download --granule-file VIGNETTE_LIST.csv
     ```
     `--granule-file` is required; a bare filename is looked up in `data/s1wv_granule_files/`. `--granule NAME [NAME ...]` downloads only vignettes from those products in the CSV.
 3. Convert the measurement files to GRD-like DN GeoTIFFs in `data/s1wv_geotiffs/`. A bare filename is looked up in `data/s1wv_safe_files/*/measurement/`.
     ```bash
-    uv run python -m sar_toolbox.s1wv.convert --tiff s1a-wv1-slc-vv-...-001.tiff [...]
+    uv run s1wv-convert --tiff s1a-wv1-slc-vv-...-001.tiff [...]
     ```
     Flags:
     - `--lee [WINDOW]` or `--kuan [WINDOW]`: speckle filter, as above
