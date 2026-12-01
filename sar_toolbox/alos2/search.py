@@ -124,7 +124,7 @@ def fetch_footprint(client, scene_id: str):
     return unwrap_antimeridian(shape(resp.json()["geometry"]))
 
 
-def construct_s3_search(
+def search_scenes(
     bbox: str,
     start: str,
     end: str,
@@ -255,7 +255,7 @@ def main() -> None:
 
     request_date = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
 
-    construct_s3_search(
+    search_scenes(
         bbox=bbox,
         start=args.start,
         end=args.end,

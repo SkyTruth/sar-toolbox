@@ -16,7 +16,7 @@ from sar_toolbox.s1wv.convert import (
     output_path,
 )
 from sar_toolbox.s1wv.download import download_vignette, resolve_vignette
-from sar_toolbox.s1wv.search import construct_cdse_search
+from sar_toolbox.s1wv.search import search_vignettes
 from sar_toolbox.utils.geometry import epsg_crs
 from sar_toolbox.utils.variables import (
     CDSE_MAX_DOWNLOADS,
@@ -121,7 +121,7 @@ def main() -> None:
             f"--workers must be between 1 and {CDSE_MAX_DOWNLOADS} (CDSE's per-user download limit)"
         )
 
-    granules = construct_cdse_search(
+    granules = search_vignettes(
         bbox=SEARCH_AOIS[args.aoi]["bbox"],
         start=args.start,
         end=args.end,

@@ -16,7 +16,7 @@ from sar_toolbox.utils.variables import (
 )
 
 
-def construct_api_search(
+def search_scenes(
     bbox: str,
     start: str,
     end: str,
@@ -129,7 +129,7 @@ def main() -> None:
 
     request_date = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
 
-    construct_api_search(
+    search_scenes(
         dataset=args.dataset,
         processing_level=args.processing_level,
         request_info=request_date,

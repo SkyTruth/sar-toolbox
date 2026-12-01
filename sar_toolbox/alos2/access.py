@@ -10,7 +10,7 @@ from tqdm import tqdm
 
 from sar_toolbox.alos2.convert import convert_scene_to_geotiff
 from sar_toolbox.alos2.download import URL_COLUMNS, download_scene, file_name
-from sar_toolbox.alos2.search import construct_s3_search
+from sar_toolbox.alos2.search import search_scenes
 from sar_toolbox.processing.speckle import add_speckle_arguments
 from sar_toolbox.utils.geometry import crop_pixels, epsg_crs
 from sar_toolbox.utils.variables import (
@@ -177,7 +177,7 @@ def main() -> None:
         f"{'Reading only the cropped area of each file remotely' if remote else 'Downloading whole files'} ({reason})"
     )
 
-    granules = construct_s3_search(
+    granules = search_scenes(
         bbox=bbox_str,
         start=args.start,
         end=args.end,

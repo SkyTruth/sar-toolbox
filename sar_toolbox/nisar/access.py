@@ -10,7 +10,7 @@ from tqdm import tqdm
 
 from sar_toolbox.nisar.convert import convert_scene_to_geotiff
 from sar_toolbox.nisar.download import download_scene
-from sar_toolbox.nisar.search import construct_api_search
+from sar_toolbox.nisar.search import search_scenes
 from sar_toolbox.processing.speckle import add_speckle_arguments
 from sar_toolbox.utils.geometry import crop_pixels, epsg_crs
 from sar_toolbox.utils.variables import (
@@ -196,7 +196,7 @@ def main() -> None:
         f"{'Reading only the needed band(s) remotely' if remote else 'Downloading each whole .h5'} ({reason})"
     )
 
-    granules = construct_api_search(
+    granules = search_scenes(
         bbox=bbox_str,
         start=args.start,
         end=args.end,
