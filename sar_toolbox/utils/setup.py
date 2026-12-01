@@ -32,11 +32,13 @@ from sar_toolbox.s1wv.config import (
     S1WV_SAFE_PATH,
 )
 from sar_toolbox.utils.variables import (
-    ARCHIVE_PATH,
     DATA_AOIS_PATH,
     DATA_DIRECTORY,
     REPO_ROOT,
 )
+
+# Git-ignored scratch folder for old snippets and throw-away tests; only made in a clone
+ARCHIVE_PATH = REPO_ROOT / "archive" if REPO_ROOT else None
 
 AOIS_TEMPLATE = """\
 # AOIs. These are git-ignored.

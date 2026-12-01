@@ -16,7 +16,6 @@ from dotenv import load_dotenv
 # as a copy (pip install from GitHub), it sits in site-packages and there is no repo
 _PACKAGE_PARENT = Path(__file__).resolve().parents[2]
 REPO_ROOT = _PACKAGE_PARENT if (_PACKAGE_PARENT / "pyproject.toml").is_file() else None
-ARCHIVE_PATH = REPO_ROOT / "archive" if REPO_ROOT else None
 
 # Load variables from a .env in the folder commands are run from, then (from a clone) the repo's .env.
 # Values already set in the environment win, then the first .env that sets them.
