@@ -87,7 +87,7 @@ def dedupe_reprocessed(products: list[dict]) -> list[dict]:
 
 def vignette_rows(product: dict, aoi: Polygon) -> list[dict]:
     """The product's vignettes that intersect the AOI. Footprint parts are in acquisition order, so a part's
-    index is the vignette number s1wv_dl uses to find its measurement file (and checks against the annotation)."""
+    index is the vignette number s1wv.download uses to find its measurement file (and checks against the annotation)."""
     attrs = {a["Name"]: a["Value"] for a in product["Attributes"]}
     name = product["Name"].removesuffix(".SAFE")
     parts = shapely.get_parts(shape(product["GeoFootprint"]))

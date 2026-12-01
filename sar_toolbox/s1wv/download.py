@@ -287,7 +287,7 @@ def download_vignette(client, auth: CdseAuth, row: dict) -> Path:
     """
     Download one vignette's measurement GeoTIFF (complex int16, radar geometry, ~85-110 MB) and its
     annotation and calibration XMLs, rather than the whole multi-GB product. Returns the measurement file's
-    path; the XMLs sit beside it in the .SAFE layout, where s1wv_convert_to_tiff finds them.
+    path; the XMLs sit beside it in the .SAFE layout, where s1wv.convert finds them.
     """
     name, product_id = row["Granule Name"], row["Product Id"]
     tiff = resolve_vignette(client, auth, row)

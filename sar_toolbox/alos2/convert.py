@@ -97,7 +97,7 @@ def convert_scene_to_geotiff(
     mask_path = mask_dir / f"{scene_id}_MSK.tif"
     if mask and not mask_path.exists():
         raise FileNotFoundError(
-            f"{mask_path.name} not found; download it with alos2_dl --mask"
+            f"{mask_path.name} not found; download it with sar_toolbox.alos2.download --mask"
         )
 
     # Name the output after the input so different scenes never overwrite each other
