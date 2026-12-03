@@ -180,6 +180,7 @@ def construct_s3_search(
     df = pl.DataFrame(rows, schema=SCHEMA).sort("Acquisition Date")
 
     location_part = f"_{location}" if location is not None else ""
+    ALOS2_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
     df.write_csv(
         ALOS2_GRANULE_CSV_PATH
         / f"ALOS-2_L2.2{location_part}_granules_{start}-{end}_requestMade{request_info}.csv"

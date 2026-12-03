@@ -30,6 +30,7 @@ def construct_api_search(
     api_query_url = f"{url_base}?dataset={dataset}&processingLevel={processing_level}&dataMaturity={data_maturity}&bbox={bbox}&start={start}&end={end}&output={out}"
     location_part = f"_{location}" if location is not None else ""
     df = pl.read_csv(api_query_url)
+    GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
     df.write_csv(
         GRANULE_CSV_PATH
         / f"{dataset}_{processing_level}{location_part}_granules_{start}-{end}_requestMade{request_info}.{out}"
