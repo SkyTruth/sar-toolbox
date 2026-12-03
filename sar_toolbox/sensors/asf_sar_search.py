@@ -82,7 +82,9 @@ def main() -> None:
     aoi_group.add_argument(
         "--aoi",
         choices=sorted(SEARCH_AOIS),
-        help=("Named AOI from SEARCH_AOIS in sar_toolbox/utils/variables.py; its bbox is used."),
+        help=(
+            "Named AOI from SEARCH_AOIS in sar_toolbox/utils/variables.py; its bbox is used."
+        ),
     )
     parser.add_argument(
         "--sd",
