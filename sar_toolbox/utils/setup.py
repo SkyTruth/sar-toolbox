@@ -26,6 +26,16 @@ from sar_toolbox.nisar.config import (
     NISAR_GRANULE_CSV_PATH,
     NISAR_H5_PATH,
 )
+from sar_toolbox.s1ew_grd.config import (
+    S1EW_GRD_GEOTIFF_PATH,
+    S1EW_GRD_GRANULE_CSV_PATH,
+    S1EW_GRD_SAFE_PATH,
+)
+from sar_toolbox.s1iw_grd.config import (
+    S1IW_GRD_GEOTIFF_PATH,
+    S1IW_GRD_GRANULE_CSV_PATH,
+    S1IW_GRD_SAFE_PATH,
+)
 from sar_toolbox.s1wv.config import (
     S1WV_GEOTIFF_PATH,
     S1WV_GRANULE_CSV_PATH,
@@ -96,6 +106,12 @@ def make_dirs() -> None:
         S1WV_GRANULE_CSV_PATH,
         S1WV_SAFE_PATH,
         S1WV_GEOTIFF_PATH,
+        S1IW_GRD_GRANULE_CSV_PATH,
+        S1IW_GRD_SAFE_PATH,
+        S1IW_GRD_GEOTIFF_PATH,
+        S1EW_GRD_GRANULE_CSV_PATH,
+        S1EW_GRD_SAFE_PATH,
+        S1EW_GRD_GEOTIFF_PATH,
     ):
         if folder.exists():
             print(f"exists:  {shown(folder)}")
