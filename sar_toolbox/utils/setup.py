@@ -1,30 +1,44 @@
 """
-One-time repo setup. Run from the repo root:
+One-time setup. Run from the repo root (or, for an installed copy, anywhere once SAR_TOOLBOX_DATA_DIR is set):
 
-    uv run python -m sar_toolbox.utils.setup
+    uv run sar-setup
 
 Creates any files or directories that are missing (or needed .git-ignores). Will NOT overwrite any pre-existing versions.
+From a clone:
 - .env (copied from .env.default)
 - sar_toolbox/utils/aois.py (empty SEARCH_AOIS template)
-- archive/, data/nisar_granule_files/, data/nisar_h5_scenes/, data/nisar_geotiffs/
+- archive/, and each sensor's folders in data/ (data/nisar_granule_files/, data/nisar_h5_scenes/, ...)
+From an installed copy (no repo, so no .env.default or archive/):
+- <data folder>/aois.py (empty SEARCH_AOIS template)
+- each sensor's folders in the data folder
 """
 
 import shutil
 from pathlib import Path
 
-from sar_toolbox.utils.variables import (
+from sar_toolbox.alos2.config import (
     ALOS2_GEOTIFF_PATH,
     ALOS2_GRANULE_CSV_PATH,
     ALOS2_TIF_PATH,
-    ARCHIVE_PATH,
-    GRANULE_CSV_PATH,
+)
+from sar_toolbox.nisar.config import (
     NISAR_GEOTIFF_PATH,
+    NISAR_GRANULE_CSV_PATH,
     NISAR_H5_PATH,
-    REPO_ROOT,
+)
+from sar_toolbox.s1wv.config import (
     S1WV_GEOTIFF_PATH,
     S1WV_GRANULE_CSV_PATH,
     S1WV_SAFE_PATH,
 )
+from sar_toolbox.utils.variables import (
+    DATA_AOIS_PATH,
+    DATA_DIRECTORY,
+    REPO_ROOT,
+)
+
+# Git-ignored scratch folder for old snippets and throw-away tests; only made in a clone
+ARCHIVE_PATH = REPO_ROOT / "archive" if REPO_ROOT else None
 
 AOIS_TEMPLATE = """\
 # AOIs. These are git-ignored.
@@ -36,7 +50,20 @@ SEARCH_AOIS = {
 """
 
 
+def shown(path: Path) -> str:
+    """Path relative to the repo when there is one (as before), otherwise in full."""
+    if REPO_ROOT and path.is_relative_to(REPO_ROOT):
+        return str(path.relative_to(REPO_ROOT))
+    return str(path)
+
+
 def make_env() -> None:
+    if REPO_ROOT is None:
+        print(
+            "skipped: .env (installed copy: put EARTHDATA_TOKEN / CDSE_USERNAME / CDSE_PASSWORD in a .env in the "
+            "folder you run commands from, or set them as environment variables)"
+        )
+        return
     env = REPO_ROOT / ".env"
     if env.exists():
         print("exists:  .env (left unchanged)")
@@ -46,18 +73,21 @@ def make_env() -> None:
 
 
 def make_aois() -> None:
-    aois = Path(__file__).resolve().parent / "aois.py"
+    # In a clone, next to this file; an installed copy keeps them in the data folder instead of site-packages
+    aois = Path(__file__).resolve().parent / "aois.py" if REPO_ROOT else DATA_AOIS_PATH
     if aois.exists():
-        print("exists:  sar_toolbox/utils/aois.py (left unchanged)")
+        print(f"exists:  {shown(aois)} (left unchanged)")
     else:
+        aois.parent.mkdir(parents=True, exist_ok=True)
         aois.write_text(AOIS_TEMPLATE)
-        print("created: sar_toolbox/utils/aois.py (add your AOIs)")
+        print(f"created: {shown(aois)} (add your AOIs)")
 
 
 def make_dirs() -> None:
+    print(f"data folder: {DATA_DIRECTORY}")
     for folder in (
-        ARCHIVE_PATH,
-        GRANULE_CSV_PATH,
+        *([ARCHIVE_PATH] if ARCHIVE_PATH else []),
+        NISAR_GRANULE_CSV_PATH,
         NISAR_H5_PATH,
         NISAR_GEOTIFF_PATH,
         ALOS2_GRANULE_CSV_PATH,
@@ -68,10 +98,10 @@ def make_dirs() -> None:
         S1WV_GEOTIFF_PATH,
     ):
         if folder.exists():
-            print(f"exists:  {folder.relative_to(REPO_ROOT)}")
+            print(f"exists:  {shown(folder)}")
         else:
             folder.mkdir(parents=True)
-            print(f"created: {folder.relative_to(REPO_ROOT)}")
+            print(f"created: {shown(folder)}")
 
 
 def main() -> None:

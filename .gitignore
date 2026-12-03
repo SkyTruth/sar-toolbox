@@ -15,6 +15,10 @@ wheels/
 # Jupyter autosaves (in any folder)
 .ipynb_checkpoints/
 
+# Notebooks are local scratch work (in any folder), except the shared viewer
+*.ipynb
+!notebooks/viewer.ipynb
+
 # Environment Variables
 .env
 .env.*
