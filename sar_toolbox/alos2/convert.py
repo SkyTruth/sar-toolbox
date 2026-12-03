@@ -12,16 +12,18 @@ from rasterio.warp import transform_bounds
 from rasterio.windows import Window, from_bounds
 from rasterio.windows import transform as window_transform
 
-from sar_toolbox.processing.speckle import SpeckleFilter, add_speckle_arguments
-from sar_toolbox.sensors.nisar_convert_to_tiff import is_url, reproject_tif, to_output
-from sar_toolbox.utils.geometry import epsg_crs
-from sar_toolbox.utils.variables import (
+from sar_toolbox.alos2.config import (
     ALOS2_ATTRIBUTION,
     ALOS2_CAL_DB,
     ALOS2_GEOTIFF_PATH,
     ALOS2_MASK_DROP,
     ALOS2_SPECKLE_ENL,
     ALOS2_TIF_PATH,
+)
+from sar_toolbox.processing.speckle import SpeckleFilter, add_speckle_arguments
+from sar_toolbox.utils.geometry import epsg_crs
+from sar_toolbox.utils.raster import is_url, reproject_tif, to_output
+from sar_toolbox.utils.variables import (
     SPECKLE_WINDOW,
 )
 
@@ -97,7 +99,7 @@ def convert_scene_to_geotiff(
     mask_path = mask_dir / f"{scene_id}_MSK.tif"
     if mask and not mask_path.exists():
         raise FileNotFoundError(
-            f"{mask_path.name} not found; download it with alos2_dl --mask"
+            f"{mask_path.name} not found; download it with alos2-download --mask"
         )
 
     # Name the output after the input so different scenes never overwrite each other

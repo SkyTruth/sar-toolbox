@@ -5,18 +5,20 @@ import polars as pl
 from pyreqwest.client import SyncClientBuilder
 from pyreqwest.exceptions import RequestError
 
+from sar_toolbox.nisar.config import (
+    NISAR_GRANULE_CSV_PATH,
+    NISAR_H5_PATH,
+)
 from sar_toolbox.utils.variables import (
     EARTHDATA_TOKEN,
-    GRANULE_CSV_PATH,
-    NISAR_H5_PATH,
 )
 
 
 def read_df(granule_csv: str):
-    # Use path as given, look in GRANULE_CSV_PATH otherwise
+    # Use path as given, look in NISAR_GRANULE_CSV_PATH otherwise
     granule_path = Path(granule_csv)
     if not granule_path.exists():
-        granule_path = GRANULE_CSV_PATH / granule_path
+        granule_path = NISAR_GRANULE_CSV_PATH / granule_path
     return pl.read_csv(granule_path)
 
 

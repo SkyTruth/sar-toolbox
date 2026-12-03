@@ -11,9 +11,8 @@ from rasterio.warp import calculate_default_transform, reproject
 from rasterio.warp import transform as transform_coords
 
 from sar_toolbox.processing.speckle import SpeckleFilter, add_speckle_arguments
-from sar_toolbox.sensors.s1wv_dl import read_annotation
-from sar_toolbox.utils.geometry import epsg_crs, utm_crs
-from sar_toolbox.utils.variables import (
+from sar_toolbox.s1wv.annotation import read_annotation
+from sar_toolbox.s1wv.config import (
     S1_GRD_BETA0_CALIBRATION,
     S1WV_ATTRIBUTION,
     S1WV_GEOTIFF_PATH,
@@ -21,6 +20,9 @@ from sar_toolbox.utils.variables import (
     S1WV_PIXEL_SIZE_M,
     S1WV_SAFE_PATH,
     S1WV_SPECKLE_ENL_FRACTION,
+)
+from sar_toolbox.utils.geometry import epsg_crs, utm_crs
+from sar_toolbox.utils.variables import (
     SPECKLE_WINDOW,
 )
 
@@ -39,7 +41,7 @@ def resolve_tiff(source) -> Path:
 
 
 def sidecar_paths(tiff_path: Path) -> dict[str, Path]:
-    """The annotation and calibration XMLs s1wv_dl saves next to a measurement file (.SAFE layout)."""
+    """The annotation and calibration XMLs s1wv.download saves next to a measurement file (.SAFE layout)."""
     stem = tiff_path.name.removesuffix(".tiff")
     annotation = tiff_path.parent.parent / "annotation"
     paths = {
@@ -49,7 +51,7 @@ def sidecar_paths(tiff_path: Path) -> dict[str, Path]:
     for kind, path in paths.items():
         if not path.exists():
             raise FileNotFoundError(
-                f"{kind} file {path} not found; download the vignette with s1wv_dl"
+                f"{kind} file {path} not found; download the vignette with s1wv-download"
             )
     return paths
 
@@ -220,7 +222,7 @@ def convert_vignette_to_geotiff(
     """
     Convert a single downloaded WV vignette (complex SLC measurement .tiff, radar geometry) to a geocoded
     GeoTIFF of GRD-like DN (uint16, 0 = nodata), what Cerulean's model reads from IW GRDH. The annotation and
-    calibration XMLs must sit beside it in the .SAFE layout s1wv_dl writes.
+    calibration XMLs must sit beside it in the .SAFE layout s1wv.download writes.
     speckle (e.g. SpeckleFilter("lee", 5)) applies a Lee or Kuan speckle filter. dst_crs (e.g. "EPSG:4326")
     warps the output to that CRS; by default it is on the vignette's UTM zone.
     """
