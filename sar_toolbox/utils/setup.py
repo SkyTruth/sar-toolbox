@@ -80,10 +80,14 @@ def make_aois() -> None:
     if aois.exists():
         print(f"exists:  {shown(aois)} (left unchanged)")
         if old and old.exists():
-            print(f"note:    utils/aois.py is no longer read; move any AOIs left in it to {shown(aois)}")
+            print(
+                f"note:    utils/aois.py is no longer read; move any AOIs left in it to {shown(aois)}"
+            )
     elif old and old.exists():
         shutil.copy2(old, aois)
-        print(f"created: {shown(aois)} (copied from utils/aois.py, which is no longer read)")
+        print(
+            f"created: {shown(aois)} (copied from utils/aois.py, which is no longer read)"
+        )
     else:
         aois.parent.mkdir(parents=True, exist_ok=True)
         aois.write_text(AOIS_TEMPLATE)
