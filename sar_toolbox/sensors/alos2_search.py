@@ -9,8 +9,8 @@ import polars as pl
 from pyreqwest.client import SyncClientBuilder
 from shapely.geometry import box, shape
 
-from utils.geometry import unwrap_antimeridian
-from utils.variables import (
+from sar_toolbox.utils.geometry import unwrap_antimeridian
+from sar_toolbox.utils.variables import (
     ALOS2_GRANULE_CSV_PATH,
     ALOS2_HH_ONLY_MODES,
     ALOS2_MODES,
@@ -223,7 +223,9 @@ def main() -> None:
     aoi_group.add_argument(
         "--aoi",
         choices=sorted(SEARCH_AOIS),
-        help=("Named AOI from SEARCH_AOIS in utils/variables.py; its bbox is used."),
+        help=(
+            "Named AOI from SEARCH_AOIS in sar_toolbox/utils/variables.py; its bbox is used."
+        ),
     )
     parser.add_argument(
         "--sd",
