@@ -99,7 +99,7 @@ uv run ruff format --check .
 ```
 
 # NISAR Data Access
-All commands below must be run from the repository root. `uv sync` installs the `sar_toolbox` package into the environment in editable mode, so `python -m sar_toolbox.…` and `import sar_toolbox` work from any directory once the environment is active; `.env` and `data/` are still read from and written to the repository root.
+`uv sync` installs the `sar_toolbox` package into the environment in editable mode, so `python -m sar_toolbox.…` and `import sar_toolbox` work from any directory once the environment is active; `.env` and `data/` are still read from and written to the repository root.
 
 ## Set up Earthdata Credentials
 The code in this repo requires an Earthdata access token. Tokens last 60 days. To generate a token follow these steps:
