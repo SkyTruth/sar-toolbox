@@ -25,9 +25,12 @@ ALOS2_MASK_DROP = (2, 3, 5)  # MSK values: 2 layover, 3 shadow, 5 invalid
 ALOS2_ATTRIBUTION = "©JAXA"
 # L2.2 GeoTIFF pixel size
 ALOS2_PIXEL_SIZE_M = 25
-# Equivalent number of looks of L2.2 gamma0 for the optional speckle filter (--lee/--kuan): measured as mean^2 /
-# variance in 11x11 blocks (90th percentile) on 2024 WBD HH scenes, ~8-11
-ALOS2_SPECKLE_ENL = 9
+# Equivalent number of looks of L2.2 gamma0 for the optional speckle filter (--lee/--kuan/--refined-lee), measured
+# with sar_toolbox.processing.speckle.estimate_enl on 181 uniform open-sea blocks (51 km each) in six 2025-26 WBD
+# and WBS scenes, HH and HV: median 7.2, 10-90% 5.5-8.9. It varies across the swath (~5.5 to ~9.5 within one
+# frame, the same in HH and HV, likely ScanSAR subswaths), so this is a compromise. An earlier 9 came from the 90th
+# percentile of mean^2 / variance in 11x11 blocks, which reads ~25% high (it gives ~9 on the same blocks).
+ALOS2_SPECKLE_ENL = 7
 # Largest crop (output pixels per HH/HV file) that alos2.access reads remotely; bigger crops download whole files.
 # Each polarization is its own file, so both routes scale with the number of polarizations and the limit is per file.
 # Timed at ~24 MB/s from JAXA's bucket: remote ~1.3 s + 0.42 s per Mpx vs ~17 s download + 0.18 s per Mpx convert,
