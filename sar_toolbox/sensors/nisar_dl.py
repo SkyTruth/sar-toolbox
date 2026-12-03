@@ -5,7 +5,7 @@ import polars as pl
 from pyreqwest.client import SyncClientBuilder
 from pyreqwest.exceptions import RequestError
 
-from utils.variables import (
+from sar_toolbox.utils.variables import (
     EARTHDATA_TOKEN,
     GRANULE_CSV_PATH,
     NISAR_H5_PATH,
@@ -22,6 +22,7 @@ def read_df(granule_csv: str):
 
 def download_scene(client, granule_name: str, download_url: str) -> Path:
     outfile_path = Path(NISAR_H5_PATH) / f"{granule_name}.h5"
+    outfile_path.parent.mkdir(parents=True, exist_ok=True)
 
     if outfile_path.exists():
         print(f"    Skipping {granule_name} (already exists)")

@@ -10,10 +10,10 @@ from rasterio.enums import Resampling
 from rasterio.warp import calculate_default_transform, reproject
 from rasterio.warp import transform as transform_coords
 
-from processing.speckle import SpeckleFilter, add_speckle_arguments
-from src.s1wv_dl import read_annotation
-from utils.geometry import epsg_crs, utm_crs
-from utils.variables import (
+from sar_toolbox.processing.speckle import SpeckleFilter, add_speckle_arguments
+from sar_toolbox.sensors.s1wv_dl import read_annotation
+from sar_toolbox.utils.geometry import epsg_crs, utm_crs
+from sar_toolbox.utils.variables import (
     S1_GRD_BETA0_CALIBRATION,
     S1WV_ATTRIBUTION,
     S1WV_GEOTIFF_PATH,

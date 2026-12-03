@@ -6,8 +6,8 @@ import shapely
 from pyreqwest.client import SyncClientBuilder
 from shapely.geometry import Polygon, box, shape
 
-from utils.geometry import centre_lon_lat, unwrap_antimeridian
-from utils.variables import (
+from sar_toolbox.utils.geometry import centre_lon_lat, unwrap_antimeridian
+from sar_toolbox.utils.variables import (
     CDSE_CATALOGUE_URL,
     REQUEST_DATE,
     S1WV_GRANULE_CSV_PATH,
@@ -181,7 +181,9 @@ def main() -> None:
     aoi_group.add_argument(
         "--aoi",
         choices=sorted(SEARCH_AOIS),
-        help=("Named AOI from SEARCH_AOIS in utils/variables.py; its bbox is used."),
+        help=(
+            "Named AOI from SEARCH_AOIS in sar_toolbox/utils/variables.py; its bbox is used."
+        ),
     )
     parser.add_argument(
         "--sd",
