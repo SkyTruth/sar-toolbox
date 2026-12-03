@@ -8,6 +8,7 @@ from pyreqwest.client import SyncClientBuilder
 from pyreqwest.exceptions import RequestError
 from tqdm import tqdm
 
+from processing.speckle import add_speckle_arguments
 from src.asf_sar_search import construct_api_search
 from src.nisar_convert_to_tiff import convert_scene_to_geotiff
 from src.nisar_dl import download_scene
@@ -22,6 +23,7 @@ from utils.variables import (
     NISAR_PROCESSING_INFO,
     NISAR_REMOTE_MAX_PIXELS,
     SEARCH_AOIS,
+    SPECKLE_WINDOW,
 )
 
 
@@ -63,6 +65,7 @@ def process_scene(
                         out_dir=args.out_dir,
                         overwrite=args.overwrite,
                         dst_crs=args.crs,
+                        speckle=args.speckle,
                     )
                 )
             # Only reached if every polarization converted; deletes any local .h5 used (not a remote read), as before
@@ -155,6 +158,7 @@ def main() -> None:
         help="Scenes processed in parallel (default: 4). Speeds up remote reads near-linearly; whole-file "
         "downloads share bandwidth, so gain little and each needs ~6 GB of disk at once.",
     )
+    add_speckle_arguments(parser, SPECKLE_WINDOW)
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be at least 1")

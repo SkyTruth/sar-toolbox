@@ -8,6 +8,7 @@ from pyreqwest.client import SyncClientBuilder
 from pyreqwest.exceptions import RequestError
 from tqdm import tqdm
 
+from processing.speckle import add_speckle_arguments
 from src.alos2_convert_to_tiff import convert_scene_to_geotiff
 from src.alos2_dl import URL_COLUMNS, download_scene, file_name
 from src.alos2_search import construct_s3_search
@@ -19,6 +20,7 @@ from utils.variables import (
     ALOS2_REMOTE_MAX_PIXELS,
     ALOS2_TIF_PATH,
     SEARCH_AOIS,
+    SPECKLE_WINDOW,
 )
 
 
@@ -67,6 +69,7 @@ def process_scene(
                         out_dir=args.out_dir,
                         overwrite=args.overwrite,
                         dst_crs=args.crs,
+                        speckle=args.speckle,
                     )
                 )
             # Only reached if every polarization converted
@@ -152,6 +155,7 @@ def main() -> None:
         default=4,
         help="Scenes processed in parallel (default: 4). Speeds up remote reads; whole-file downloads share bandwidth.",
     )
+    add_speckle_arguments(parser, SPECKLE_WINDOW)
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be at least 1")
