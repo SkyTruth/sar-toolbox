@@ -301,7 +301,7 @@ def detect_array(
 
 
 def value_kind(src, stem: str) -> str:
-    """How a converted GeoTIFF stores backscatter: "db", "amplitude" (S1 WV GRD-like DN) or "intensity"."""
+    """How a converted GeoTIFF stores backscatter: "db", "amplitude" (Sentinel-1 DN: WV, or IW/EW --dn) or "intensity"."""
     units = src.tags().get("UNITS", "")
     if "(dB)" in units or "_dB" in stem:
         return "db"
@@ -368,7 +368,7 @@ def to_db(value: float) -> float | None:
 
 
 def find_geotiff(scene: Path | str) -> Path:
-    """A GeoTIFF as given, or a bare file name looked up in the NISAR, PALSAR-2 and S1 WV GeoTIFF folders."""
+    """A GeoTIFF as given, or a bare file name looked up in each sensor's GeoTIFF folder."""
     path = Path(scene).expanduser()
     if path.exists():
         return path
@@ -376,9 +376,17 @@ def find_geotiff(scene: Path | str) -> Path:
         # Imported here so the detector itself works without a data folder set up
         from sar_toolbox.alos2.config import ALOS2_GEOTIFF_PATH
         from sar_toolbox.nisar.config import NISAR_GEOTIFF_PATH
+        from sar_toolbox.s1ew_grd.config import S1EW_GRD_GEOTIFF_PATH
+        from sar_toolbox.s1iw_grd.config import S1IW_GRD_GEOTIFF_PATH
         from sar_toolbox.s1wv.config import S1WV_GEOTIFF_PATH
 
-        for folder in (NISAR_GEOTIFF_PATH, ALOS2_GEOTIFF_PATH, S1WV_GEOTIFF_PATH):
+        for folder in (
+            NISAR_GEOTIFF_PATH,
+            ALOS2_GEOTIFF_PATH,
+            S1WV_GEOTIFF_PATH,
+            S1IW_GRD_GEOTIFF_PATH,
+            S1EW_GRD_GEOTIFF_PATH,
+        ):
             if (folder / path.name).exists():
                 return folder / path.name
     raise FileNotFoundError(f"{scene} not found")
@@ -399,7 +407,7 @@ def detect_geotiff(
     overwrite: bool = False,
 ) -> Path:
     """
-    Run GFW's CFAR over a converted backscatter GeoTIFF (linear, dB, or S1 WV amplitude DN; on a projected grid) and
+    Run GFW's CFAR over a converted backscatter GeoTIFF (linear, dB, or Sentinel-1 amplitude DN; on a projected grid) and
     write the detections as lon/lat points to <name>_cfar.geojson, next to the GeoTIFF unless out_dir is given.
 
     Pixels finer than resolution_m are averaged in whole blocks to about it first (0 keeps the GeoTIFF's pixels).
