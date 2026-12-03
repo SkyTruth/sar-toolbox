@@ -44,6 +44,7 @@ def search_scenes(
         url_base=url_base,
     )
     location_part = f"_{location}" if location is not None else ""
+    NISAR_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
     df.write_csv(
         NISAR_GRANULE_CSV_PATH
         / f"{dataset}_{processing_level}{location_part}_granules_{start}-{end}_requestMade{request_info}.{out}"
