@@ -47,8 +47,14 @@ def make_env() -> None:
 
 def make_aois() -> None:
     aois = Path(__file__).resolve().parent / "aois.py"
+    old = REPO_ROOT / "utils" / "aois.py"  # where AOIs lived before the sar_toolbox package
     if aois.exists():
         print("exists:  sar_toolbox/utils/aois.py (left unchanged)")
+        if old.exists():
+            print("note:    utils/aois.py is no longer read; move any AOIs left in it to sar_toolbox/utils/aois.py")
+    elif old.exists():
+        shutil.copy2(old, aois)
+        print("created: sar_toolbox/utils/aois.py (copied from utils/aois.py, which is no longer read)")
     else:
         aois.write_text(AOIS_TEMPLATE)
         print("created: sar_toolbox/utils/aois.py (add your AOIs)")
