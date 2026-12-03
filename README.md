@@ -105,7 +105,7 @@ An editable install from a clone behaves exactly like working in the repo: it us
 | ALOS-2 PALSAR-2 | `alos2-search` | `alos2-download` | `alos2-convert` | `alos2-access` |
 | Sentinel-1 WV | `s1wv-search` | `s1wv-download` | `s1wv-convert` | `s1wv-access` |
 
-Plus `sar-setup` and `sar-aoi`. Add `--help` to any of them for its options, e.g.:
+Plus `sar-cfar` (vessel and platform detection on any converted GeoTIFF; see [Target Detection (CFAR)](#target-detection-cfar)), `sar-setup` and `sar-aoi`. Add `--help` to any of them for its options, e.g.:
 
 ```bash
 s1wv-access --aoi my-aoi --sd 2025-02-01 --ed 2025-02-28
@@ -130,7 +130,8 @@ Each sensor has its own package, with the same modules:
 
 Other useful pieces:
 - `sar_toolbox.utils.variables.SEARCH_AOIS`: the AOIs (test AOIs plus your `aois.py`), each with a `"bbox"` string
-- `sar_toolbox.processing.speckle.speckle_filter`: Lee / Kuan speckle filters on numpy arrays
+- `sar_toolbox.processing.speckle.speckle_filter`: Lee, Kuan and refined Lee speckle filters on numpy arrays; `estimate_enl` measures an image's equivalent number of looks
+- `sar_toolbox.processing.cfar.detect_geotiff` / `detect_array`: Global Fishing Watch's CFAR vessel and platform detector
 
 The `access` modules hold the all-in-one command-line runs (`nisar-access`, ...). From Python, chain search, download and convert yourself as below.
 
@@ -240,7 +241,20 @@ with rasterio.open(hh.with_name(f"{hh.stem}_kuan5.tif"), "w", **profile) as dst:
     dst.write(smoothed, 1)
 ```
 
-The filter expects linear intensity, not dB, and an equivalent number of looks (ENL) for the data; each sensor's `config` has one. To filter during conversion instead, pass `speckle=SpeckleFilter("kuan", 5)` (from `sar_toolbox.processing.speckle`) to any convert function. It then uses the right ENL for the product automatically.
+The filter expects linear intensity, not dB, and an equivalent number of looks (ENL) for the data; each sensor's `config` has one, and `estimate_enl(gamma0)` measures it from the image itself (it reads the most uniform parts, so it needs some open sea or other uniform ground). `method="refined-lee"` (with `window=7`) filters each pixel with the half of a 7×7 window on its own side of the nearest edge, which smooths uniform areas about as much as a 5×5 Lee filter while keeping coastlines and slick edges sharp. To filter during conversion instead, pass `speckle=SpeckleFilter("kuan", 5)` or `SpeckleFilter("refined-lee", 7)` (from `sar_toolbox.processing.speckle`) to any convert function. It then uses the right ENL for the product automatically.
+
+To find vessels and platforms in a converted GeoTIFF (see [Target Detection (CFAR)](#target-detection-cfar)):
+
+```python
+import json
+
+from sar_toolbox.processing.cfar import detect_geotiff
+
+# hv: a cross-pol GeoTIFF; writes <name>_cfar.geojson next to it
+geojson = detect_geotiff(hv)
+# lon/lat points, brightest-scoring first
+targets = json.loads(geojson.read_text())["features"]
+```
 
 # Repository Structure
 
@@ -249,7 +263,8 @@ The filter expects linear intensity, not dB, and an equivalent number of looks (
   - `asf.py`: Alaska Satellite Facility search API (used by `nisar.search`)
   - `cdse.py`: Copernicus Data Space Ecosystem login, catalogue search and file downloads (used by `s1wv`)
 - `sar_toolbox/processing/`: image processing usable with any sensor's data (numpy arrays in, numpy arrays out)
-  - `speckle.py`: Lee and Kuan speckle filters, used by every converter's `--lee` / `--kuan`; works on linear intensity, ignores NaN (no data), and filters large scenes block by block with no seams. The two smooth uniform areas alike and differ at edges and bright targets: Lee keeps strong targets as they are, while Kuan still pulls them part way towards the local mean (halfway for single-look data, less as the ENL rises), so it smooths more around ships and edges
+  - `speckle.py`: Lee, Kuan and refined Lee speckle filters, used by every converter's `--lee` / `--kuan` / `--refined-lee`; works on linear intensity, ignores NaN (no data), and filters large scenes block by block with no seams. The two smooth uniform areas alike and differ at edges and bright targets: Lee keeps strong targets as they are, while Kuan still pulls them part way towards the local mean (halfway for single-look data, less as the ENL rises), so it smooths more around ships and edges. Refined Lee (Lee 1981, after the Earth Engine version) is Lee on the half of a 7×7 window on each pixel's side of the nearest edge, which keeps coastlines and slick edges sharper at the same smoothing and keeps strong targets like Lee (SNAP, PolSARpro and Earth Engine's Refined Lee use Kuan's weighting instead, which dims point targets). `estimate_enl` measures an image's ENL
+  - `cfar.py`: Global Fishing Watch's CFAR vessel and platform detector, ported from Earth Engine to numpy (`sar-cfar`; see [Target Detection (CFAR)](#target-detection-cfar))
 - `sar_toolbox/utils/aois.py`: private AOIs (git-ignored)
 - `sar_toolbox/utils/generate_aoi_details.py`: interactive helper that builds an AOI entry
 - `sar_toolbox/utils/raster.py`: GeoTIFF helpers shared by the converters (intensity / dB output, block-wise reprojection)
@@ -345,7 +360,7 @@ Flags:
 - `--frequency A|B`: Frequency A products are higher resolution, but also larger files. Defaults to Frequency B.
     - Can also be declared as `--freq`
 - `--db`: applies to GSLC/GCOV only.
-- `--lee [WINDOW]` or `--kuan [WINDOW]`: apply a Lee or Kuan speckle filter (GSLC/GCOV only), with an optional odd window size (default 5, i.e. 5×5). Adds `_lee<WINDOW>` or `_kuan<WINDOW>` to the file name. It assumes each product's speckle level, `speckle_enl` in `NISAR_PROCESSING_INFO` (GCOV ~4 for frequency A, ~28 for B, measured; GSLC 1). See `sar_toolbox/processing/speckle.py`.
+- `--lee [WINDOW]`, `--kuan [WINDOW]` or `--refined-lee`: apply a Lee, Kuan or refined Lee speckle filter (GSLC/GCOV only). Lee and Kuan take an optional odd window size (default 5, i.e. 5×5); refined Lee uses 7×7 windows aligned with edges. Adds `_lee<WINDOW>`, `_kuan<WINDOW>` or `_refined-lee7` to the file name. It assumes each product's speckle level, `speckle_enl` in `NISAR_PROCESSING_INFO` (GCOV ~4 for frequency A, ~28 for B, measured; GSLC 1). See `sar_toolbox/processing/speckle.py`.
 - `--crop`: crops the output GeoTIFF to the AOI bbox (defaults to keeping the full scene).
 - `--crs EPSG:CODE`: reprojects the output GeoTIFF, e.g. `EPSG:4326` or `EPSG:3857` (defaults to the scene's own CRS, usually UTM). The code is added to the file name, e.g. `_epsg4326`.
 - `--keep-h5`: by default each downloaded `.h5` is deleted after converting
@@ -389,7 +404,7 @@ Remote reads are many small sequential requests, so their time grows with the pi
     - `--frequency A|B`: defaults to B
         - Can also be declared as `--freq`
     - `--db`
-    - `--lee [WINDOW]` or `--kuan [WINDOW]`: speckle filter, as above
+    - `--lee [WINDOW]`, `--kuan [WINDOW]` or `--refined-lee`: speckle filter, as above
     - `--bbox MIN_LON MIN_LAT MAX_LON MAX_LAT --aoi-name NAME`: crop, required with bbox. `--h5` also accepts ASF download URLs (the `URL` column of the search CSV), which with `--bbox` reads just that area without downloading the file.
     - `--remove-h5`
     - `--out-dir`
@@ -419,7 +434,7 @@ Flags:
 - `--polarization POL [POL ...]`: `HH` and/or `HV`, one GeoTIFF per polarization (defaults to both)
     - Can also be declared as `--pol`
 - `--db`: write gamma0 in dB
-- `--lee [WINDOW]` or `--kuan [WINDOW]`: apply a Lee or Kuan speckle filter, with an optional odd window size (default 5, i.e. 5×5). Adds `_lee<WINDOW>` or `_kuan<WINDOW>` to the file name. It assumes L2.2's measured speckle level, `ALOS2_SPECKLE_ENL` (9); masked pixels are left out of the filter. See `sar_toolbox/processing/speckle.py`.
+- `--lee [WINDOW]`, `--kuan [WINDOW]` or `--refined-lee`: apply a Lee, Kuan or refined Lee speckle filter. Lee and Kuan take an optional odd window size (default 5, i.e. 5×5); refined Lee uses 7×7 windows aligned with edges. Adds `_lee<WINDOW>`, `_kuan<WINDOW>` or `_refined-lee7` to the file name. It assumes L2.2's measured speckle level, `ALOS2_SPECKLE_ENL` (7, the median over open sea; it varies from ~5.5 to ~9.5 across the swath); masked pixels are left out of the filter. See `sar_toolbox/processing/speckle.py`.
 - `--mask`: set layover, shadow and invalid pixels to NaN (also downloads each scene's `_MSK.tif`)
 - `--crop`: crops the output GeoTIFF to the AOI bbox (defaults to keeping the full scene)
 - `--crs EPSG:CODE`: reprojects the output GeoTIFF, e.g. `EPSG:4326` or `EPSG:3857` (defaults to the scene's own UTM zone). The code is added to the file name, e.g. `_epsg4326`.
@@ -452,7 +467,7 @@ How the data is fetched: JAXA's L2.2 files are Cloud-Optimized GeoTIFFs (~400 MB
     ```
     Flags:
     - `--db`
-    - `--lee [WINDOW]` or `--kuan [WINDOW]`: speckle filter, as above
+    - `--lee [WINDOW]`, `--kuan [WINDOW]` or `--refined-lee`: speckle filter, as above
     - `--mask`: needs the scene's `_MSK.tif` (download it with `alos2-download --mask`)
     - `--bbox MIN_LON MIN_LAT MAX_LON MAX_LAT --aoi-name NAME`: crop, required with bbox
     - `--remove-tif`
@@ -478,7 +493,7 @@ Searching needs no login; downloading needs a free CDSE account (https://dataspa
 2. **Scale to GRD-like DN.** Both GRD and WV SLC convert DN to β⁰ (radar brightness) with a single constant: β⁰ = DN² / A². So DN_GRD = √(multilooked |SLC|²) × A_GRD / A_SLC, with A_GRD = `S1_GRD_BETA0_CALIBRATION` (474, IW GRDH) and A_SLC from the vignette's calibration file (1001.15 in 2025 files). As in GRD, thermal noise is left in.
 3. **Geocode** onto a north-up UTM grid with `S1WV_PIXEL_SIZE_M` (20 m) pixels, using a thin-plate spline through the annotation's tie points (sea level, so no terrain correction). Written as uint16 with 0 as nodata, like GRD, and named after the vignette's measurement file, e.g. `s1a-wv1-slc-vv-…-001.tif`.
 
-Optional speckle filter, **`--lee [WINDOW]`** or **`--kuan [WINDOW]`** (adds e.g. `_lee5` or `_kuan5` to the file name): a Lee or Kuan filter on linear intensity, in radar geometry before taking the amplitude and geocoding. Neither GRD nor Cerulean filters speckle, so it moves vignettes away from what the model was trained on. It needs the speckle level, as an equivalent number of looks (ENL). The nominal multilook count overstates it because neighbouring SLC pixels are correlated, so ENL is `S1WV_SPECKLE_ENL_FRACTION` (0.35) × the looks (~9 for a WV1 vignette's 5×5); change it in `sar_toolbox/s1wv/config.py` (lower smooths more). On test WV1 vignettes, a 5×5 Kuan filter cut speckle about 3× and kept vessel peaks (~0.5 dB lower), but it also damps real swell at wavelengths under ~300 m and partly fills in dark features such as wakes (and so slicks).
+Optional speckle filter, **`--lee [WINDOW]`**, **`--kuan [WINDOW]`** or **`--refined-lee`** (adds e.g. `_lee5`, `_kuan5` or `_refined-lee7` to the file name): a Lee, Kuan or refined Lee filter on linear intensity, in radar geometry before taking the amplitude and geocoding. Neither GRD nor Cerulean filters speckle, so it moves vignettes away from what the model was trained on. It needs the speckle level, as an equivalent number of looks (ENL). The nominal multilook count overstates it because neighbouring SLC pixels are correlated, so ENL is `S1WV_SPECKLE_ENL_FRACTION` (0.35) × the looks (~9 for a WV1 vignette's 5×5); change it in `sar_toolbox/s1wv/config.py` (lower smooths more). On test WV1 vignettes, a 5×5 Kuan filter cut speckle about 3× and kept vessel peaks (~0.5 dB lower), but it also damps real swell at wavelengths under ~300 m and partly fills in dark features such as wakes (and so slicks).
 
 Brightness compared with IW GRD: WV2 (~37°) is inside IW's incidence range (30–46°), and its GRD-like DN on open ocean (median ~75–115 in tests) matches IW's. WV1 (~24°) is steeper than any part of an IW swath, so the sea is much brighter (median DN ~220–310) and often above 255, where Cerulean's 0–255 rescale clips it; slicks also show less contrast at WV1's incidence. A few products are HH rather than VV; see the `Polarization` column of the search CSV.
 
@@ -488,7 +503,7 @@ Brightness compared with IW GRD: WV2 (~37°) is inside IW's incidence range (30�
 uv run s1wv-access --aoi AOI_NAME --sd YYYY-MM-DD --ed YYYY-MM-DD
 ```
 Writes GRD-like DN (see Processing above). Flags:
-- `--lee [WINDOW]` or `--kuan [WINDOW]`: apply a Lee or Kuan speckle filter, with an optional odd window size (default 5, i.e. 5×5)
+- `--lee [WINDOW]`, `--kuan [WINDOW]` or `--refined-lee`: apply a Lee, Kuan or refined Lee speckle filter; Lee and Kuan take an optional odd window size (default 5, i.e. 5×5), refined Lee uses 7×7 windows aligned with edges
 - `--crs EPSG:CODE`: reprojects the output GeoTIFF, e.g. `EPSG:4326` or `EPSG:3857` (defaults to the vignette's UTM zone). The code is added to the file name, e.g. `_epsg4326`.
 - `--keep-slc`: by default each downloaded measurement `.tiff` (~105 MB) is deleted after converting. The small annotation/calibration XMLs are always kept.
 - `--out-dir`: a user defined path to an output directory, if not defined geotiffs will be written to `data/s1wv_geotiffs/`
@@ -517,12 +532,36 @@ Vignettes whose GeoTIFF already exists are skipped without downloading. Vignette
     uv run s1wv-convert --tiff s1a-wv1-slc-vv-...-001.tiff [...]
     ```
     Flags:
-    - `--lee [WINDOW]` or `--kuan [WINDOW]`: speckle filter, as above
+    - `--lee [WINDOW]`, `--kuan [WINDOW]` or `--refined-lee`: speckle filter, as above
     - `--remove-slc`
     - `--out-dir`
     - `--overwrite`
     - `--crs EPSG:CODE`: reproject the output (defaults to the vignette's UTM zone)
     - `--inspect`: print the vignette's annotation summary (swath, polarization, incidence, spacing) instead of converting
+
+# Target Detection (CFAR)
+
+`sar-cfar` finds vessels and offshore infrastructure in converted GeoTIFFs from any sensor here, with the constant false alarm rate (CFAR) detector [Global Fishing Watch](https://globalfishingwatch.org/) used to map industrial activity at sea from Sentinel-1 ([Paolo et al. 2024, *Nature*](https://doi.org/10.1038/s41586-023-06825-8); [code](https://github.com/GlobalFishingWatch/paper-industrial-activity/tree/main/detector)). GFW's version runs on Google Earth Engine; this is a numpy port of its `Detector.detect`, with GFW's vessel settings as the defaults:
+
+1. **Background** of each pixel: the mean and standard deviation of linear intensity over a square ring around it, from 200 m (`--window-inner-m`) to 600 m (`--window-outer-m`) away. Both are half-widths, as in GFW's `window_inner` / `window_outer`.
+2. **Candidates**: pixels at least 22 standard deviations (`--threshold`) above that mean.
+3. **Targets**: candidates within 2 × 60 m (`--dilation-m`) of each other are merged, and each target is placed at the centroid of its candidates grown by 60 m, as GFW does by dilating and vectorizing.
+
+Like GFW, it works at 20 m (`--resolution-m`): finer GeoTIFFs are averaged to about that first (2×2 for NISAR frequency A), and coarser ones are used as they are. It skips pixels within 500 m of the scene's no data (`--edge-buffer-m`, GFW's footprint buffer) and, with `--land-mask` (a local vector file of land polygons, e.g. OpenStreetMap land polygons), land and 1 km of shore (`--land-buffer-m`). Without a land mask, land is searched too, and bright land returns (towns, ports) are detected.
+
+```bash
+uv run sar-cfar --scene NISAR_..._freqA_HVHV.tif ALOS2..._HV_SLP_gamma0.tif
+uv run sar-cfar --scene ... --land-mask ~/gis/land_polygons.gpkg
+# GFW's fixed-infrastructure settings (it ran them on a median of many scenes)
+uv run sar-cfar --scene ... --threshold 21 --window-inner-m 140 --window-outer-m 200 --dilation-m 45
+```
+
+Each GeoTIFF gets a `<name>_cfar.geojson` next to it (or in `--out-dir`): one point per target, brightest-scoring first, with `n_pixels` and `area_m2` (its candidate pixels), `peak_db`, `background_db` (the ring mean at the peak), `contrast_db`, and `score` (standard deviations above the background, comparable to `--threshold`). A `cfar` member records the source and settings. Inputs may be linear, dB or S1 WV DN, on the scene's own projected grid (not reprojected with `--crs`).
+
+Things to know:
+- GFW tuned the threshold on Sentinel-1 IW VH at 20 m. Other sensors, polarizations and resolutions have different sea clutter, so treat 22 as a starting point. Use cross-pol where there is one (NISAR `HVHV`, PALSAR-2 `HV`): the sea is darker there, so targets stand out more.
+- Speckle filtering before detection changes the clutter statistics the threshold was tuned for. Run it on unfiltered GeoTIFFs unless you re-tune the threshold.
+- Differences from GFW's Earth Engine version: ring statistics count only valid pixels (exact near no data, where GFW's fixed-area combination of two moving means isn't); no incidence-angle normalization (it doesn't change the test within a window); averaging to 20 m is on linear intensity rather than dB; no Sentinel-1 border-noise footprint (the edge buffer stands in for it); land comes from a vector file instead of GFW's ocean raster. See `sar_toolbox/processing/cfar.py`.
 
 # License
 This work is licensed under the Apache License, Version 2.0. See LICENSE
