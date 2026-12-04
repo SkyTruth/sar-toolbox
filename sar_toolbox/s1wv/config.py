@@ -9,7 +9,14 @@ S1WV_SAFE_PATH = (
 )  # per-product folders, laid out like the .SAFE
 S1WV_GEOTIFF_PATH = DATA_DIRECTORY / "s1wv_geotiffs"
 
-# WV SLC vignettes from the Copernicus Data Space Ecosystem (CDSE; see sar_toolbox/providers/cdse.py)
+# WHERE WV COMES FROM (see sar_toolbox/providers/). Searches use the Copernicus Data Space Ecosystem (CDSE)
+# catalogue, whose footprints locate every vignette in a product (ASF's catalogue keeps only one vignette's).
+# Downloads come from ASF by default (several times faster and more consistent than CDSE in tests, Dec 2026), or
+# from CDSE with --source cdse
+S1WV_SOURCES = ("asf", "cdse")
+S1WV_DEFAULT_SOURCE = "asf"
+
+# WV SLC vignettes
 S1WV_PRODUCT_TYPE = "WV_SLC__1S"  # WV is only distributed as SLC (and L2 OCN), not GRD
 # Multilook to about the resolution of IW GRDH (ground range, azimuth), so vignettes look like S1 GRD
 S1WV_GRD_RESOLUTION_M = (20, 22)
