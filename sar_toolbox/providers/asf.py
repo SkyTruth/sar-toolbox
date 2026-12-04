@@ -248,7 +248,8 @@ class RemoteFile:
             raise _status_error(resp.status, resp.text(), self.what)
         if self.size is None:
             self.size = int(resp.get_header("content-range").rsplit("/", 1)[1])
-        data = resp.bytes()
+        # pyreqwest's own Bytes type, as Python bytes (zipfile needs real bytes)
+        data = resp.bytes().to_bytes()
         if len(data) != end - start + 1:
             raise AsfRetryableError(
                 f"short read ({len(data)} of {end - start + 1} bytes)"
