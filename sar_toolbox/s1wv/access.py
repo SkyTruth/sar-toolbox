@@ -1,19 +1,17 @@
 import argparse
 import io
-import xml.etree.ElementTree as ET
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import redirect_stdout
 from pathlib import Path
 
 import polars as pl
-from pyreqwest.exceptions import RequestError
 from tqdm import tqdm
 
 from sar_toolbox.processing.speckle import add_speckle_arguments
+from sar_toolbox.providers.asf import ASF_DEFAULT_DOWNLOADS
 from sar_toolbox.providers.cdse import (
     CDSE_MAX_DOWNLOADS,
     CdseAuth,
-    cdse_client,
 )
 from sar_toolbox.s1wv.config import (
     S1WV_GEOTIFF_PATH,
@@ -22,7 +20,16 @@ from sar_toolbox.s1wv.convert import (
     convert_vignette_to_geotiff,
     output_path,
 )
-from sar_toolbox.s1wv.download import download_vignette, resolve_vignette
+from sar_toolbox.s1wv.download import (
+    DOWNLOAD_ERRORS,
+    add_source_argument,
+    check_credentials,
+    download_client,
+    download_vignette,
+    open_product,
+    resolve_vignette,
+    retry_hint,
+)
 from sar_toolbox.s1wv.search import search_vignettes
 from sar_toolbox.utils.geometry import epsg_crs
 from sar_toolbox.utils.variables import (
@@ -33,7 +40,7 @@ from sar_toolbox.utils.variables import (
 
 def process_vignette(
     row: dict,
-    tokens: dict,
+    tokens: dict | None,
     args: argparse.Namespace,
 ) -> tuple[Path | None, str | None, str]:
     """
@@ -41,18 +48,19 @@ def process_vignette(
     captured and returned with the GeoTIFF written and the error (None if it succeeded).
     """
     output = io.StringIO()
-    # Workers reuse the main process's login and only ever refresh it, so CDSE sees one login per run
-    auth = CdseAuth.from_state(tokens)
-    with redirect_stdout(output), cdse_client() as client:
+    # CDSE workers reuse the main process's login and only ever refresh it, so CDSE sees one login per run
+    auth = CdseAuth.from_state(tokens) if tokens else None
+    with redirect_stdout(output), download_client(args.source) as client:
         try:
+            product = open_product(args.source, client, row, auth)
             # Already converted: skip the ~100 MB download (the SLC is usually deleted after converting)
-            tiff_name = resolve_vignette(client, auth, row)
+            tiff_name = resolve_vignette(product, row)
             out_path = output_path(tiff_name, args.out_dir, args.speckle, args.crs)
             if out_path.exists() and not args.overwrite:
                 print(f"    Skipping {out_path.name} (already exists)")
                 return out_path, None, output.getvalue()
 
-            tiff = download_vignette(client, auth, row)  # skips files already on disk
+            tiff = download_vignette(product, row)  # skips files already on disk
             tif = convert_vignette_to_geotiff(
                 tiff,
                 remove_slc=not args.keep_slc,
@@ -63,7 +71,7 @@ def process_vignette(
             )
 
         # Same failure types the standalone batch loops catch, so one bad vignette doesn't stop the run
-        except (RequestError, RuntimeError, OSError, ValueError, ET.ParseError) as exc:
+        except (*DOWNLOAD_ERRORS, ValueError) as exc:
             return None, str(exc), output.getvalue()
     return tif, None, output.getvalue()
 
@@ -112,19 +120,31 @@ def main() -> None:
         type=epsg_crs,
         help="Output CRS as an EPSG code, e.g. EPSG:4326 or EPSG:3857 (default: the vignette's UTM zone).",
     )
+    add_source_argument(parser)
     parser.add_argument(
         "--workers",
         type=int,
-        default=CDSE_MAX_DOWNLOADS,
-        help=f"Vignettes processed in parallel (default: {CDSE_MAX_DOWNLOADS}). CDSE allows "
-        f"{CDSE_MAX_DOWNLOADS} concurrent downloads per user, so more doesn't help.",
+        help=f"Vignettes processed in parallel (default: {ASF_DEFAULT_DOWNLOADS} with --source asf, "
+        f"{CDSE_MAX_DOWNLOADS} with --source cdse). CDSE allows at most {CDSE_MAX_DOWNLOADS} concurrent "
+        "downloads per user; ASF publishes no limit.",
     )
     add_speckle_arguments(parser, SPECKLE_WINDOW)
     args = parser.parse_args()
-    if not 1 <= args.workers <= CDSE_MAX_DOWNLOADS:
-        parser.error(
-            f"--workers must be between 1 and {CDSE_MAX_DOWNLOADS} (CDSE's per-user download limit)"
+    if args.workers is None:
+        args.workers = (
+            ASF_DEFAULT_DOWNLOADS if args.source == "asf" else CDSE_MAX_DOWNLOADS
         )
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
+    if args.source == "cdse" and args.workers > CDSE_MAX_DOWNLOADS:
+        parser.error(
+            f"--workers can be at most {CDSE_MAX_DOWNLOADS} with --source cdse (CDSE's per-user download limit)"
+        )
+    # Before searching: an expired or missing token stops here, with the steps to make a new one
+    try:
+        check_credentials(args.source)
+    except RuntimeError as exc:
+        parser.exit(1, f"{exc}\n")
 
     granules = search_vignettes(
         bbox=SEARCH_AOIS[args.aoi]["bbox"],
@@ -135,12 +155,20 @@ def main() -> None:
     vignettes = granules.unique(
         subset=["Granule Name", "Vignette"], keep="first", maintain_order=True
     )
-    offline = vignettes.filter(~pl.col("Online"))
-    vignettes = vignettes.filter(pl.col("Online"))
+    # Offline only matters at CDSE; ASF serves every product
+    offline = (
+        vignettes.filter(~pl.col("Online"))
+        if args.source == "cdse"
+        else vignettes.clear()
+    )
+    vignettes = (
+        vignettes.filter(pl.col("Online")) if args.source == "cdse" else vignettes
+    )
     print(
-        f"\n{vignettes.height} vignettes found for {args.aoi} (S1 WV SLC, {args.start} to {args.end})"
+        f"\n{vignettes.height} vignettes found for {args.aoi} (S1 WV SLC, {args.start} to {args.end}, "
+        f"downloading from {args.source.upper()})"
         + (
-            f"; {offline.height} more in offline products are skipped"
+            f"; {offline.height} more in products offline at CDSE are skipped"
             if offline.height
             else ""
         )
@@ -148,8 +176,8 @@ def main() -> None:
     if vignettes.is_empty():
         return
 
-    # Log in once here (fails fast on bad credentials) and hand the tokens to the workers
-    tokens = CdseAuth().state()
+    # CDSE: log in once here (fails fast on bad credentials) and hand the tokens to the workers
+    tokens = CdseAuth().state() if args.source == "cdse" else None
 
     # Vignettes run in parallel worker processes; each prints when it finishes,
     # above a progress bar of vignettes done (bar.write keeps the bar at the bottom)
@@ -185,6 +213,7 @@ def main() -> None:
     print(f"\nDone. {len(tifs)} GeoTIFFs written, {len(failures)} vignettes failed.")
     for label, err in failures:
         print(f"  {label}: {err}")
+    print(retry_hint(args.source, failures), end="")
 
 
 if __name__ == "__main__":

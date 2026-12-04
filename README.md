@@ -5,7 +5,7 @@ A general note on the NISAR data processing described below, `nisar-access` defa
 
 It also supports ALOS-2 PALSAR-2 ScanSAR L2.2 imagery from JAXA's public S3 bucket (no login needed); see PALSAR-2 Data Access below.
 
-It also supports Sentinel-1 Wave mode (WV) vignettes over the open ocean from the Copernicus Data Space Ecosystem; see Sentinel-1 Wave Mode (WV) Data Access below.
+It also supports Sentinel-1 Wave mode (WV) vignettes over the open ocean, searched in the Copernicus Data Space Ecosystem (CDSE) catalogue and downloaded from ASF (or CDSE); see Sentinel-1 Wave Mode (WV) Data Access below.
 
 In time, it will hopefully explore access to other less-utilized NASA data products, such as ICESat-2. 
 
@@ -78,8 +78,8 @@ An editable install from a clone behaves exactly like working in the repo: it us
 
    ```bash
    SAR_TOOLBOX_DATA_DIR=~/sar-toolbox-data
-   EARTHDATA_TOKEN=...   # NISAR; see Set up Earthdata Credentials below
-   CDSE_USERNAME=...     # Sentinel-1 WV downloads; see Set up CDSE Credentials below
+   EARTHDATA_TOKEN=...   # NISAR and Sentinel-1 WV; see Set up Earthdata Credentials below
+   CDSE_USERNAME=...     # only for Sentinel-1 WV downloads from CDSE (--source cdse); see Set up credentials under Sentinel-1 Wave Mode (WV) Data Access below
    CDSE_PASSWORD=...
    ```
 
@@ -203,11 +203,9 @@ convert_scene_to_geotiff(descending["Granule Name"][0], frequency="B")
 
 ## Sentinel-1 WV: search, download, convert
 
-Searching needs no login; downloading needs `CDSE_USERNAME` and `CDSE_PASSWORD`. Only each vignette's files are downloaded (~100 MB), not the whole product.
+Searching needs no login; downloading needs `EARTHDATA_TOKEN` (from ASF, the default) or `CDSE_USERNAME` and `CDSE_PASSWORD` (with `source="cdse"`). Only each vignette's files are downloaded (~100 MB), not the whole product.
 
 ```python
-import polars as pl
-
 from sar_toolbox.s1wv.convert import convert_vignette_to_geotiff
 from sar_toolbox.s1wv.download import download_vignettes
 from sar_toolbox.s1wv.search import search_vignettes
@@ -215,11 +213,12 @@ from sar_toolbox.utils.variables import SEARCH_AOIS
 
 aoi = "s1wv-timor-sea-test-area"
 vignettes = search_vignettes(SEARCH_AOIS[aoi]["bbox"], "2025-02-01", "2025-02-28", location=aoi)
-online = vignettes.filter(pl.col("Online"))  # offline products can't be downloaded until CDSE restores them
 
-measurement_files = download_vignettes(online)  # paths of the downloaded vignettes
+measurement_files = download_vignettes(vignettes)  # from ASF; source="cdse" to use CDSE
 geotiffs = [convert_vignette_to_geotiff(f) for f in measurement_files]
 ```
+
+With `source="cdse"`, filter out vignettes in products CDSE lists as offline first (`vignettes.filter(pl.col("Online"))`); they can't be downloaded from CDSE until it restores them.
 
 ## Working with the results
 
@@ -260,8 +259,8 @@ targets = json.loads(geojson.read_text())["features"]
 
 - `sar_toolbox/nisar/`, `sar_toolbox/alos2/`, `sar_toolbox/s1wv/`: one package per sensor, each with `search`, `download`, `convert` (to GeoTIFF) and `access` (all three steps in one command) modules, plus `config.py` for its settings (data folders, calibration, limits), run as modules (see NISAR Data Access, PALSAR-2 Data Access and Sentinel-1 Wave Mode (WV) Data Access)
 - `sar_toolbox/providers/`: clients for the archives the data comes from, shared by any sensor they host
-  - `asf.py`: Alaska Satellite Facility search API (used by `nisar.search`)
-  - `cdse.py`: Copernicus Data Space Ecosystem login, catalogue search and file downloads (used by `s1wv`)
+  - `asf.py`: Alaska Satellite Facility search API (used by `nisar.search`) and Sentinel-1 downloads, reading single files out of a product's `.zip` with HTTP range requests, with retries (used by `s1wv.download`)
+  - `cdse.py`: Copernicus Data Space Ecosystem login, catalogue search and file downloads (used by `s1wv.search`, and by `s1wv.download` with `--source cdse`)
 - `sar_toolbox/processing/`: image processing usable with any sensor's data (numpy arrays in, numpy arrays out)
   - `speckle.py`: Lee, Kuan and refined Lee speckle filters, used by every converter's `--lee` / `--kuan` / `--refined-lee`; works on linear intensity, ignores NaN (no data), and filters large scenes block by block with no seams. The two smooth uniform areas alike and differ at edges and bright targets: Lee keeps strong targets as they are, while Kuan still pulls them part way towards the local mean (halfway for single-look data, less as the ENL rises), so it smooths more around ships and edges. Refined Lee (Lee 1981, after the Earth Engine version) is Lee on the half of a 7×7 window on each pixel's side of the nearest edge, which keeps coastlines and slick edges sharper at the same smoothing and keeps strong targets like Lee (SNAP, PolSARpro and Earth Engine's Refined Lee use Kuan's weighting instead, which dims point targets). `estimate_enl` measures an image's ENL
   - `cfar.py`: Global Fishing Watch's CFAR vessel and platform detector, ported from Earth Engine to numpy (`sar-cfar`; see [Target Detection (CFAR)](#target-detection-cfar))
@@ -280,7 +279,7 @@ targets = json.loads(geojson.read_text())["features"]
   - `nisar_h5_scenes/`: downloaded `.h5` scenes
   - `s1wv_geotiffs/`: converted Sentinel-1 WV GeoTIFFs (GRD-like DN)
   - `s1wv_granule_files/`: vignette CSVs from CDSE searches
-  - `s1wv_safe_files/`: downloaded WV vignettes (measurement `.tiff` + XMLs), one folder per product
+  - `s1wv_safe_files/`: downloaded WV vignettes (measurement `.tiff` + XMLs), one folder per product, from either source
 - `notebooks/`: Jupyter notebooks (outputs should be stripped before committing)
 - `archive/`: old snippets, miscellaneous code used only in local, throw-away tests (git-ignored)
 
@@ -322,13 +321,17 @@ uv run ruff format --check .
 All commands below must be run from the repository root. `uv sync` installs the `sar_toolbox` package into the environment in editable mode, along with its commands (`nisar-access`, `alos2-search`, `sar-setup`, …; see `[project.scripts]` in `pyproject.toml`), so they and `import sar_toolbox` work from any directory once the environment is active (`uv run <command>`, or just `<command>` with `.venv` activated). Each command is the same as `python -m sar_toolbox.<sensor>.<step>`; `.env` and `data/` are read from and written to the repository root, or set `SAR_TOOLBOX_DATA_DIR` in `.env` to put downloads and outputs in another folder.
 
 ## Set up Earthdata Credentials
-The code in this repo requires an Earthdata access token. Tokens last 60 days. To generate a token follow these steps:
+The code in this repo requires an Earthdata access token, for every download from ASF (NISAR, and Sentinel-1 WV by default). Tokens last 60 days. To generate a token follow these steps:
 1. Open `.env` (created by `sar_toolbox.utils.setup`; or run `cp .env.default .env`)
 2. Go to: https://urs.earthdata.nasa.gov/ and login (or create an account)
 3. Go to the **Generate Token** tab
 4. Click the **Generate Token** button
 5. Copy the Token and paste it into the `.env` file's `EARTHDATA_TOKEN`.
 6. In the `.env` set the `EARTHDATA_TOKEN_DATE` to the date the token was generated
+
+Before downloading, the Sentinel-1 WV commands check when your token expires (read from the token itself, or `EARTHDATA_TOKEN_DATE` + 60 days): an expired token stops the run with these steps, and one expiring within 7 days prints a warning.
+
+For Sentinel-1 WV, your Earthdata account also has to accept the license for ASF's Sentinel-1 data, once. Until it does, downloads fail with a message that says so and links to the approval page; approve it while logged in to https://urs.earthdata.nasa.gov (it's also under **Applications → Authorized Apps / EULAs** in your profile).
 
 ## Define AOIs
 The search and download features of this repository depend on AOIs, currently defined by bounding boxes. AOI information should be stored in the git-ignored `sar_toolbox/utils/aois.py` (or, for an installed copy, in `aois.py` in the data folder; see [Installing in another Python environment](#installing-in-another-python-environment)). A few test AOIs (wva-test-area, drc-test-area, indian-ocean-test-area, s1wv-timor-sea-test-area) defined in sar_toolbox/utils/variables.py are always available; an AOI in aois.py with the same name overrides them. Entry format, either a bounding box or a point with a buffer:
@@ -477,14 +480,17 @@ How the data is fetched: JAXA's L2.2 files are Cloud-Optimized GeoTIFFs (~400 MB
     - `--inspect`: print the tif's profile and tags instead of converting
 
 # Sentinel-1 Wave Mode (WV) Data Access
-Sentinel-1's Wave mode images the open ocean in small "vignettes" of about 20 × 20 km at ~5 m resolution, spaced ~100 km apart along the orbit and alternating between two incidence angles: WV1 (~23°) and WV2 (~37°). WV is only distributed as Level-1 SLC (`WV_SLC__1S`), not GRD, so it isn't in Earth Engine. Vignettes are read from the Copernicus Data Space Ecosystem (CDSE). Searches use the same AOIs as NISAR (see Define AOIs above). All commands below must be run from the repository root.
+Sentinel-1's Wave mode images the open ocean in small "vignettes" of about 20 × 20 km at ~5 m resolution, spaced ~100 km apart along the orbit and alternating between two incidence angles: WV1 (~23°) and WV2 (~37°). WV is only distributed as Level-1 SLC (`WV_SLC__1S`), not GRD, so it isn't in Earth Engine. Searches use the Copernicus Data Space Ecosystem (CDSE) catalogue, whose footprints locate every vignette in a product (ASF's catalogue keeps only one vignette's footprint per product). Downloads come from ASF by default: in tests (Dec 2026) it was ~5× faster per vignette than CDSE and far more consistent (median ~4–5 s vs ~23–47 s), with identical files. `--source cdse` downloads from CDSE instead. Searches use the same AOIs as NISAR (see Define AOIs above). All commands below must be run from the repository root.
 
 Each WV product holds up to ~180 vignettes and is several GB, so only the vignettes that intersect the AOI are downloaded (~85–110 MB each), then multilooked and geocoded. Because the vignettes are far apart, a small AOI is often missed entirely; a larger AOI or longer date range helps.
 
 Any product or figure using this data must credit Copernicus (see: `S1WV_ATTRIBUTION` in `sar_toolbox/s1wv/config.py`).
 
-## Set up CDSE Credentials
-Searching needs no login; downloading needs a free CDSE account (https://dataspace.copernicus.eu/). Add your `CDSE_USERNAME` and `CDSE_PASSWORD` to `.env`. CDSE locks an account for a while after many logins in quick succession, so each run logs in once and reuses (and refreshes) that token for every download.
+## Set up credentials
+Searching needs no login. Downloading from ASF (the default) needs `EARTHDATA_TOKEN` and the accepted Sentinel-1 license (see Set up Earthdata Credentials above).
+
+### CDSE (only for `--source cdse`)
+Downloading from CDSE needs a free CDSE account (https://dataspace.copernicus.eu/). Add your `CDSE_USERNAME` and `CDSE_PASSWORD` to `.env`. CDSE locks an account for a while after many logins in quick succession, so each run logs in once and reuses (and refreshes) that token for every download.
 
 ## Processing
 `s1wv-convert` makes each vignette match what [Cerulean](https://github.com/SkyTruth/cerulean-cloud)'s model reads from Sentinel-1 IW GRDH: raw GRD digital numbers (DN), with no calibration, noise removal or speckle filtering.
@@ -508,9 +514,10 @@ Writes GRD-like DN (see Processing above). Flags:
 - `--keep-slc`: by default each downloaded measurement `.tiff` (~105 MB) is deleted after converting. The small annotation/calibration XMLs are always kept.
 - `--out-dir`: a user defined path to an output directory, if not defined geotiffs will be written to `data/s1wv_geotiffs/`
 - `--overwrite`: reconvert even if the GeoTIFF already exists (downloads the measurement file again if it was deleted)
-- `--workers N`: vignettes processed in parallel (default and maximum 4, CDSE's per-user limit on concurrent downloads)
+- `--source asf|cdse`: where to download from (default `asf`)
+- `--workers N`: vignettes processed in parallel. Default 8 from ASF, which publishes no limit (8 already filled a ~180 Mbit/s connection in tests); default and maximum 4 from CDSE, its per-user limit on concurrent downloads
 
-Vignettes whose GeoTIFF already exists are skipped without downloading. Vignettes in offline (archived) products are listed by the search and skipped.
+Vignettes whose GeoTIFF already exists are skipped without downloading. ASF requests that fail (dropped connections, timeouts, rate limiting, server errors) are retried up to 4 times with increasing waits. Vignettes that still fail are listed at the end; to try CDSE for them, run the same command again with `--source cdse` (vignettes already done are skipped). With `--source cdse`, vignettes in products CDSE lists as offline (archived) are skipped; ASF isn't affected.
 
 ### Step-by-step runs
 
@@ -526,7 +533,7 @@ Vignettes whose GeoTIFF already exists are skipped without downloading. Vignette
     ```bash
     uv run s1wv-download --granule-file VIGNETTE_LIST.csv
     ```
-    `--granule-file` is required; a bare filename is looked up in `data/s1wv_granule_files/`. `--granule NAME [NAME ...]` downloads only vignettes from those products in the CSV.
+    `--granule-file` is required; a bare filename is looked up in `data/s1wv_granule_files/`. `--granule NAME [NAME ...]` downloads only vignettes from those products in the CSV. `--source asf|cdse` chooses where to download from (default `asf`); vignettes that fail at ASF after retries are listed at the end, to rerun with `--source cdse`.
 3. Convert the measurement files to GRD-like DN GeoTIFFs in `data/s1wv_geotiffs/`. A bare filename is looked up in `data/s1wv_safe_files/*/measurement/`.
     ```bash
     uv run s1wv-convert --tiff s1a-wv1-slc-vv-...-001.tiff [...]

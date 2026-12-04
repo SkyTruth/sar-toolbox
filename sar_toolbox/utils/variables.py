@@ -38,13 +38,13 @@ else:
         f"`{DATA_DIRECTORY_SETTING}=~/sar-toolbox-data` to a .env file in the folder you run it from."
     )
 
-# TOKEN FOR EARTH DATA LOGIN (NISAR via ASF)
+# TOKEN FOR EARTH DATA LOGIN (downloads from ASF: NISAR, and Sentinel-1 WV by default)
 EARTHDATA_TOKEN = os.getenv("EARTHDATA_TOKEN")
 EARTHDATA_TOKEN_DATE = os.getenv("EARTHDATA_TOKEN_DATE")
 EARTHDATA_USERNAME = os.getenv("EARTHDATA_USERNAME")
 EARTHDATA_PASSWORD = os.getenv("EARTHDATA_PASSWORD")
 
-# CDSE LOGIN (Sentinel-1 WV)
+# CDSE LOGIN (Sentinel-1 WV downloads with --source cdse only)
 CDSE_USERNAME = os.getenv("CDSE_USERNAME")
 CDSE_PASSWORD = os.getenv("CDSE_PASSWORD")
 
