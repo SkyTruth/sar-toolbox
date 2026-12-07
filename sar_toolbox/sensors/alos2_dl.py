@@ -5,7 +5,7 @@ import polars as pl
 from pyreqwest.client import SyncClientBuilder
 from pyreqwest.exceptions import RequestError
 
-from utils.variables import ALOS2_GRANULE_CSV_PATH, ALOS2_TIF_PATH
+from sar_toolbox.utils.variables import ALOS2_GRANULE_CSV_PATH, ALOS2_TIF_PATH
 
 # Granule CSV column holding each file's URL
 URL_COLUMNS = {"HH": "URL", "HV": "HV URL", "MSK": "MSK URL"}
@@ -26,6 +26,7 @@ def file_name(download_url: str) -> str:
 
 def download_scene(client, granule_name: str, download_url: str) -> Path:
     outfile_path = Path(ALOS2_TIF_PATH) / f"{granule_name}.tif"
+    outfile_path.parent.mkdir(parents=True, exist_ok=True)
 
     if outfile_path.exists():
         print(f"    Skipping {granule_name} (already exists)")
