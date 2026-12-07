@@ -430,6 +430,14 @@ def detect_geotiff(
             else None
         )
         crs, tags = src.crs, src.tags()
+        # Filtering changes the clutter statistics the threshold was tuned for
+        speckle = tags.get("SPECKLE_FILTER", "none")
+        if speckle != "none":
+            print(
+                f"    Warning: {tif_path.name} is speckle filtered ({speckle}), but the threshold was tuned on "
+                "unfiltered imagery, so expect extra detections; for detection, convert the scene without "
+                "--lee, --kuan or --refined-lee"
+            )
 
         # Row blocks so a full scene never has to fit in memory, each read with enough rows above and below that
         # the rows kept come out the same as if the whole scene were processed at once
@@ -533,9 +541,8 @@ def detect_geotiff(
     # e.g. the JAXA credit on PALSAR-2 GeoTIFFs
     if "ATTRIBUTION" in tags:
         collection["cfar"]["attribution"] = tags["ATTRIBUTION"]
-    # Filtering changes the clutter statistics the threshold was tuned for
-    if tags.get("SPECKLE_FILTER", "none") != "none":
-        collection["cfar"]["speckle_filter"] = tags["SPECKLE_FILTER"]
+    if speckle != "none":
+        collection["cfar"]["speckle_filter"] = speckle
     out_path.write_text(json.dumps(collection))
 
     print(f"    {len(features)} targets -> {out_path.name}")
