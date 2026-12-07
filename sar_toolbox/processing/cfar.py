@@ -532,6 +532,9 @@ def detect_geotiff(
     # e.g. the JAXA credit on PALSAR-2 GeoTIFFs
     if "ATTRIBUTION" in tags:
         collection["cfar"]["attribution"] = tags["ATTRIBUTION"]
+    # Filtering changes the clutter statistics the threshold was tuned for
+    if tags.get("SPECKLE_FILTER", "none") != "none":
+        collection["cfar"]["speckle_filter"] = tags["SPECKLE_FILTER"]
     out_path.write_text(json.dumps(collection))
 
     print(f"    {len(features)} targets -> {out_path.name}")
