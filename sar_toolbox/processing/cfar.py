@@ -6,28 +6,9 @@ Engine over Sentinel-1 GRD; this is a numpy port that runs on any converted GeoT
 
     sar-cfar --scene SCENE [SCENE ...]
 
-GFW's algorithm (Detector.detect), with its vessel settings as the defaults:
-1. Background: the mean and standard deviation of linear intensity over a square ring around each pixel, the box of
-   half-width window_outer (600 m) minus the box of half-width window_inner (200 m).
-2. Candidates: pixels at or above mean + threshold * standard deviation (threshold 22).
-3. Optionally (sieve, off in GFW's runs) candidates touching no other candidate are dropped.
-4. Candidates are dilated by a square of half-width dilation (60 m) and each 8-connected patch of the result is one
-   detection, at the patch's centroid. Candidates up to 2 * dilation + 1 pixels apart so become one target.
 GFW computes at 20 m (resolution), so finer GeoTIFFs are averaged to about that first (2x2 for 10 m NISAR frequency A).
 GFW's fixed-infrastructure runs use threshold 21, window_inner 140 m, window_outer 200 m and dilation 45 m, on a median
 of many scenes.
-
-Differences from GFW's Earth Engine version:
-- Ring statistics count only valid pixels, and pixels with less than MIN_RING_FRACTION of their ring valid aren't
-  tested. GFW combines two moving means with fixed areas, which is the same away from no data.
-- No incidence-angle normalization (GFW divides sigma0 by cos^2 of it): scaling intensity doesn't change the test,
-  and the angle barely changes across a 1.2 km window.
-- Averaging to 20 m is done on linear intensity (Earth Engine stores S1 GRD in dB and averages its pyramid in dB).
-- The scene footprint is the GeoTIFF's valid data shrunk by edge_buffer_m (GFW: 500 m), not GFW's border-noise
-  polygon from the 1st percentile of VH, which is specific to Sentinel-1 GRD.
-- Land is masked with a local vector file buffered by land_buffer_m (GFW: an ocean raster, 1 km from shore).
-GFW tuned its settings on Sentinel-1 VH at 20 m; other sensors, bands and resolutions likely want another threshold.
-Use cross-pol where there is one (NISAR HVHV, PALSAR-2 HV): sea clutter is lower there, so targets stand out more.
 """
 
 import argparse
