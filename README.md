@@ -257,7 +257,7 @@ How the data is fetched: JAXA's L2.2 files are Cloud-Optimized GeoTIFFs (~400 MB
     - `--inspect`: print the tif's profile and tags instead of converting
 
 # Sentinel-1 Wave Mode (WV) Data Access
-Sentinel-1's Wave mode images the open ocean in small "vignettes" of about 20 × 20 km at ~5 m resolution, spaced ~100 km apart along the orbit and alternating between two incidence angles: WV1 (~23°) and WV2 (~37°). WV is only distributed as Level-1 SLC (`WV_SLC__1S`), not GRD, so it isn't in Earth Engine. Vignettes are read from the Copernicus Data Space Ecosystem (CDSE). Searches use the same AOIs as NISAR (see Define AOIs above). All commands below must be run from the repository root.
+Sentinel-1's Wave mode images the open ocean in small "vignettes" of about 20 × 20 km at ~5 m resolution, spaced ~100 km apart along the orbit and alternating between two incidence angles: WV1 (~23°) and WV2 (~37°). WV is only distributed as Level-1 SLC (`WV_SLC__1S`), not GRD, so it isn't in Earth Engine. Vignettes are read from the Copernicus Data Space Ecosystem (CDSE). Searches use the same AOIs as NISAR (see Define AOIs above).
 
 Each WV product holds up to ~180 vignettes and is several GB, so only the vignettes that intersect the AOI are downloaded (~85–110 MB each), then multilooked and geocoded. Because the vignettes are far apart, a small AOI is often missed entirely; a larger AOI or longer date range helps.
 
