@@ -100,6 +100,7 @@ def cfar_candidates(
         hits = (
             valid
             & (n >= min_ring_fraction * ring_pixels)
+            & (std > 0)
             & (x >= mean + threshold * std)
         )
     if testable is not None:
