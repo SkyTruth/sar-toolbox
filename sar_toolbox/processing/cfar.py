@@ -1,8 +1,8 @@
 """
-CFAR detection of vessels and offshore infrastructure, after Global Fishing Watch's Sentinel-1 detector (Paolo et al.
-2024, "Satellite mapping reveals extensive industrial activity at sea", Nature 625: 85-91; code at
-https://github.com/GlobalFishingWatch/paper-industrial-activity/tree/main/detector). GFW's runs on Earth Engine over
-Sentinel-1 GRD; this is a numpy port that runs on any converted GeoTIFF (NISAR, PALSAR-2, Sentinel-1 WV).
+The Constant False Alarm Rate (CFAR) detection of vessels and offshore infrastructure, after Global Fishing Watch's 
+Sentinel-1 detector (Paolo et al. 2024, "Satellite mapping reveals extensive industrial activity at sea", Nature 625: 
+85-91; code at https://github.com/GlobalFishingWatch/paper-industrial-activity/tree/main/detector). GFW's runs on Earth
+Engine over Sentinel-1 GRD; this is a numpy port that runs on any converted GeoTIFF (NISAR, PALSAR-2, Sentinel-1 WV).
 
     sar-cfar --scene SCENE [SCENE ...]
 
