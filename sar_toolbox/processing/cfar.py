@@ -210,8 +210,11 @@ def group_candidates(
 ) -> dict:
     """
     Steps 3-4: GFW's detections from candidate pixels (row, col, intensity, ring mean and std), as a dict of arrays
-    with one entry per detection: the dilated patch's centroid (row, col), its number of candidate pixels, and its
-    brightest pixel's intensity, ring mean, ring std and score (standard deviations above the ring mean).
+    with one entry per detection: the dilated patch's centroid (row, col), its number of candidate pixels, its
+    brightest pixel's intensity, ring mean and ring std, and its score: the highest of its pixels' scores (standard
+    deviations above each pixel's own ring mean). A dimmer pixel can stand out more against its ring than the
+    brightest, so score can exceed (peak - mean) / std; keeping score >= k keeps the detections with a candidate
+    at threshold k.
     """
     if sieve and rows.size:
         touching = link_labels(rows, cols, 1)
@@ -228,7 +231,9 @@ def group_candidates(
     # Brightest pixel of each cluster: the last of its cluster when sorted by cluster, then intensity
     peak = np.lexsort((value, labels))[np.cumsum(count) - 1]
     with np.errstate(divide="ignore", invalid="ignore"):
-        score = (value[peak] - mean[peak]) / std[peak]
+        pixel_score = (value - mean) / std
+    score = np.full(count.size, -np.inf)
+    np.fmax.at(score, labels, pixel_score)  # fmax skips NaN from 0/0
     return {
         "row": row_c,
         "col": col_c,
