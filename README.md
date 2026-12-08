@@ -554,12 +554,15 @@ uv run sar-cfar --scene NISAR_..._freqA_HVHV.tif ALOS2..._HV_SLP_gamma0.tif
 uv run sar-cfar --scene ... --land-mask ~/gis/land_polygons.gpkg
 # GFW's fixed-infrastructure settings (it ran them on a median of many scenes)
 uv run sar-cfar --scene ... --threshold 21 --window-inner-m 140 --window-outer-m 200 --dilation-m 45
+# Only pixels of at least 0 dB can be candidates
+uv run sar-cfar --scene ... --min-db 0
 ```
 
 Each GeoTIFF gets a `<name>_cfar.geojson` next to it (or in `--out-dir`): one point per target, brightest-scoring first, with `n_pixels` and `area_m2` (its candidate pixels), `peak_db`, `background_db` (the ring mean at the peak), `contrast_db`, and `score` (the most standard deviations any of its candidate pixels stands above its own background, comparable to `--threshold`; it can come from a different pixel than `peak_db`). A `cfar` member records the source and settings. Inputs may be linear, dB or S1 WV DN, on the scene's own projected grid (not reprojected with `--crs`).
 
 Things to know:
 - GFW tuned the threshold on Sentinel-1 IW VH at 20m. Other sensors, polarizations and resolutions have different sea clutter, so treat 22 as a starting point. Use cross-pol where there is one (NISAR `HVHV`, PALSAR-2 `HV`): the sea clutter is darker there, and targets stand out more.
+- `--min-db DB` (off by default, not in GFW's method) lets only pixels at least that bright be candidates, e.g. `--min-db 0` for σ⁰ ≥ 0 dB. Over very dark sea, the ring's standard deviation is so small that faint bumps pass the test, and this keeps them out. It's compared in the GeoTIFF's own backscatter (γ⁰ for ALOS-2 and NISAR GCOV), after averaging to 20m, and it can't be used on DN GeoTIFFs. The right value depends on the sensor and polarization. 
 - Speckle filtering before detection changes the clutter statistics the threshold was tuned for, the filter smooths uniform sea, so the background's standard deviation shrinks and 22 standard deviations becomes a much smaller jump in brightness. Expect extra detections where nothing is visible. Run `sar-cfar` on unfiltered GeoTIFFs unless you re-tune the threshold against known targets; it warns when a GeoTIFF is filtered and records the filter in the output's `cfar` member. Filtering is opt-in and adds `_lee5`, `_kuan5` or `_refined-lee7` to the file name, so you can convert a scene twice: with a filter for viewing and without one for detection.
 - Differences from GFW's Earth Engine version: ring statistics count only valid pixels (exact near no data, where GFW's fixed-area combination of two moving means isn't); no incidence-angle normalization (it doesn't change the test within a window); averaging to 20m is on linear intensity rather than dB; no Sentinel-1 border-noise footprint (the edge buffer stands in for it); land comes from a vector file instead of GFW's ocean raster. See `sar_toolbox/processing/cfar.py`.
 
