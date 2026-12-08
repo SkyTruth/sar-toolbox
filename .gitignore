@@ -40,5 +40,7 @@ data/*
 # Old Snippets, Miscellaneous Code used only in local, throw-away tests
 archive/
 
-# Private AOI data, in case you don't want them shared
+# Private AOI data
 sar_toolbox/utils/aois.py
+# Pre-package location; kept so older clones don't accidentally commit it
+utils/aois.py

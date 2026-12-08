@@ -142,6 +142,7 @@ Things to know:
 
   ```python
   import os
+
   os.environ["SAR_TOOLBOX_DATA_DIR"] = "/path/to/sar-toolbox-data"
 
   from sar_toolbox.alos2.search import search_scenes  # noqa: E402
@@ -169,7 +170,9 @@ print(dual_pol.select("Granule Name", "Acquisition Date", "Beam Mode"))
 crop = [float(v) for v in bbox.split(",")]
 latest = dual_pol.row(-1, named=True)
 hh = convert_scene_to_geotiff(latest["URL"], bbox=crop, aoi_name=aoi)  # linear gamma0
-hv = convert_scene_to_geotiff(latest["HV URL"], bbox=crop, aoi_name=aoi, db=True)  # gamma0 in dB
+hv = convert_scene_to_geotiff(
+    latest["HV URL"], bbox=crop, aoi_name=aoi, db=True
+)  # gamma0 in dB
 ```
 
 To download whole scenes instead, use `download_scenes(dual_pol)` (add `mask=True` for the layover/shadow masks). Then pass each file name to `convert_scene_to_geotiff`, which looks it up in the data folder.
@@ -188,7 +191,9 @@ from sar_toolbox.utils.variables import SEARCH_AOIS
 
 aoi = "wva-test-area"
 bbox = SEARCH_AOIS[aoi]["bbox"]
-granules = search_scenes(bbox, "2025-11-01", "2026-11-30", processing_level="GCOV", location=aoi)
+granules = search_scenes(
+    bbox, "2025-11-01", "2026-11-30", processing_level="GCOV", location=aoi
+)
 descending = granules.filter(pl.col("Ascending or Descending?") == "DESCENDING")
 
 # Read just the AOI from each scene (frequency B is lower resolution and much smaller than A)
@@ -214,8 +219,12 @@ from sar_toolbox.s1wv.search import search_vignettes
 from sar_toolbox.utils.variables import SEARCH_AOIS
 
 aoi = "s1wv-timor-sea-test-area"
-vignettes = search_vignettes(SEARCH_AOIS[aoi]["bbox"], "2025-02-01", "2025-02-28", location=aoi)
-online = vignettes.filter(pl.col("Online"))  # offline products can't be downloaded until CDSE restores them
+vignettes = search_vignettes(
+    SEARCH_AOIS[aoi]["bbox"], "2025-02-01", "2025-02-28", location=aoi
+)
+online = vignettes.filter(
+    pl.col("Online")
+)  # offline products can't be downloaded until CDSE restores them
 
 measurement_files = download_vignettes(online)  # paths of the downloaded vignettes
 geotiffs = [convert_vignette_to_geotiff(f) for f in measurement_files]

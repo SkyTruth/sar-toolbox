@@ -75,8 +75,19 @@ def make_env() -> None:
 def make_aois() -> None:
     # In a clone, next to this file; an installed copy keeps them in the data folder instead of site-packages
     aois = Path(__file__).resolve().parent / "aois.py" if REPO_ROOT else DATA_AOIS_PATH
+    # Where AOIs lived before the sar_toolbox package (only possible in a clone)
+    old = REPO_ROOT / "utils" / "aois.py" if REPO_ROOT else None
     if aois.exists():
         print(f"exists:  {shown(aois)} (left unchanged)")
+        if old and old.exists():
+            print(
+                f"note:    utils/aois.py is no longer read; move any AOIs left in it to {shown(aois)}"
+            )
+    elif old and old.exists():
+        shutil.copy2(old, aois)
+        print(
+            f"created: {shown(aois)} (copied from utils/aois.py, which is no longer read)"
+        )
     else:
         aois.parent.mkdir(parents=True, exist_ok=True)
         aois.write_text(AOIS_TEMPLATE)
