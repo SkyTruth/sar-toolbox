@@ -1,33 +1,14 @@
 """
-CFAR detection of vessels and offshore infrastructure, after Global Fishing Watch's Sentinel-1 detector (Paolo et al.
-2024, "Satellite mapping reveals extensive industrial activity at sea", Nature 625: 85-91; code at
-https://github.com/GlobalFishingWatch/paper-industrial-activity/tree/main/detector). GFW's runs on Earth Engine over
-Sentinel-1 GRD; this is a numpy port that runs on any converted GeoTIFF (NISAR, PALSAR-2, Sentinel-1 WV).
+The Constant False Alarm Rate (CFAR) detection of vessels and offshore infrastructure, after Global Fishing Watch's
+Sentinel-1 detector (Paolo et al. 2024, "Satellite mapping reveals extensive industrial activity at sea", Nature 625:
+85-91; code at https://github.com/GlobalFishingWatch/paper-industrial-activity/tree/main/detector). GFW's runs on Earth
+Engine over Sentinel-1 GRD; this is a numpy port that runs on any converted GeoTIFF (NISAR, PALSAR-2, Sentinel-1 WV).
 
     sar-cfar --scene SCENE [SCENE ...]
 
-GFW's algorithm (Detector.detect), with its vessel settings as the defaults:
-1. Background: the mean and standard deviation of linear intensity over a square ring around each pixel, the box of
-   half-width window_outer (600 m) minus the box of half-width window_inner (200 m).
-2. Candidates: pixels at or above mean + threshold * standard deviation (threshold 22).
-3. Optionally (sieve, off in GFW's runs) candidates touching no other candidate are dropped.
-4. Candidates are dilated by a square of half-width dilation (60 m) and each 8-connected patch of the result is one
-   detection, at the patch's centroid. Candidates up to 2 * dilation + 1 pixels apart so become one target.
 GFW computes at 20 m (resolution), so finer GeoTIFFs are averaged to about that first (2x2 for 10 m NISAR frequency A).
 GFW's fixed-infrastructure runs use threshold 21, window_inner 140 m, window_outer 200 m and dilation 45 m, on a median
 of many scenes.
-
-Differences from GFW's Earth Engine version:
-- Ring statistics count only valid pixels, and pixels with less than MIN_RING_FRACTION of their ring valid aren't
-  tested. GFW combines two moving means with fixed areas, which is the same away from no data.
-- No incidence-angle normalization (GFW divides sigma0 by cos^2 of it): scaling intensity doesn't change the test,
-  and the angle barely changes across a 1.2 km window.
-- Averaging to 20 m is done on linear intensity (Earth Engine stores S1 GRD in dB and averages its pyramid in dB).
-- The scene footprint is the GeoTIFF's valid data shrunk by edge_buffer_m (GFW: 500 m), not GFW's border-noise
-  polygon from the 1st percentile of VH, which is specific to Sentinel-1 GRD.
-- Land is masked with a local vector file buffered by land_buffer_m (GFW: an ocean raster, 1 km from shore).
-GFW tuned its settings on Sentinel-1 VH at 20 m; other sensors, bands and resolutions likely want another threshold.
-Use cross-pol where there is one (NISAR HVHV, PALSAR-2 HV): sea clutter is lower there, so targets stand out more.
 """
 
 import argparse
@@ -96,12 +77,14 @@ def cfar_candidates(
     threshold: float,
     testable=None,
     min_ring_fraction: float = MIN_RING_FRACTION,
+    min_intensity: float | None = None,
 ):
     """
     Steps 1-2 on a 2-D array of linear intensity (NaN = no data): the pixels at or above their ring's mean plus
     `threshold` standard deviations. inner and outer are the ring's half-widths in pixels. No-data pixels count in
     no ring, and pixels whose ring is less than min_ring_fraction valid aren't tested; nor are pixels where the
-    optional boolean `testable` is False.
+    optional boolean `testable` is False. With min_intensity, pixels dimmer than it aren't candidates either; they
+    still count in their neighbours' rings.
 
     Returns the candidate mask and each pixel's ring mean and standard deviation.
     """
@@ -119,10 +102,13 @@ def cfar_candidates(
         hits = (
             valid
             & (n >= min_ring_fraction * ring_pixels)
+            & (std > 0)
             & (x >= mean + threshold * std)
         )
     if testable is not None:
         hits &= testable
+    if min_intensity is not None:
+        hits &= x >= min_intensity
     return hits, mean, std
 
 
@@ -210,8 +196,11 @@ def group_candidates(
 ) -> dict:
     """
     Steps 3-4: GFW's detections from candidate pixels (row, col, intensity, ring mean and std), as a dict of arrays
-    with one entry per detection: the dilated patch's centroid (row, col), its number of candidate pixels, and its
-    brightest pixel's intensity, ring mean, ring std and score (standard deviations above the ring mean).
+    with one entry per detection: the dilated patch's centroid (row, col), its number of candidate pixels, its
+    brightest pixel's intensity, ring mean and ring std, and its score: the highest of its pixels' scores (standard
+    deviations above each pixel's own ring mean). A dimmer pixel can stand out more against its ring than the
+    brightest, so score can exceed (peak - mean) / std; keeping score >= k keeps the detections with a candidate
+    at threshold k.
     """
     if sieve and rows.size:
         touching = link_labels(rows, cols, 1)
@@ -228,7 +217,9 @@ def group_candidates(
     # Brightest pixel of each cluster: the last of its cluster when sorted by cluster, then intensity
     peak = np.lexsort((value, labels))[np.cumsum(count) - 1]
     with np.errstate(divide="ignore", invalid="ignore"):
-        score = (value[peak] - mean[peak]) / std[peak]
+        pixel_score = (value - mean) / std
+    score = np.full(count.size, -np.inf)
+    np.fmax.at(score, labels, pixel_score)  # fmax skips NaN from 0/0
     return {
         "row": row_c,
         "col": col_c,
@@ -265,6 +256,11 @@ def near_no_data(valid, edge: int):
     return count > 0.5
 
 
+def db_to_intensity(min_db: float | None) -> float | None:
+    """A minimum brightness in dB as linear intensity, the scale the test runs on (None: no minimum)."""
+    return None if min_db is None else 10 ** (min_db / 10)
+
+
 def detect_array(
     intensity,
     pixel_m: float,
@@ -274,12 +270,14 @@ def detect_array(
     dilation_m: float = GFW_DILATION_M,
     sieve: bool = False,
     edge_buffer_m: float = GFW_EDGE_BUFFER_M,
+    min_db: float | None = None,
 ) -> dict:
     """
     GFW's CFAR on an in-memory 2-D array of linear intensity (NaN = no data) with square pixels pixel_m meters wide.
-    Pixels within edge_buffer_m of no data aren't tested. Returns group_candidates' dict of per-detection arrays, in
-    the array's pixel coordinates. For GeoTIFFs, detect_geotiff also averages to GFW's 20 m, masks land and works
-    block by block.
+    Pixels within edge_buffer_m of no data aren't tested. With min_db, only pixels at least that bright (in dB of the
+    array's own units, e.g. sigma0) can be candidates. Returns group_candidates' dict of per-detection arrays, in the
+    array's pixel coordinates. For GeoTIFFs, detect_geotiff also averages to GFW's 20 m, masks land and works block
+    by block.
     """
     intensity = np.asarray(intensity, dtype="float64")
     px = window_pixels(
@@ -293,6 +291,7 @@ def detect_array(
         px["outer"],
         threshold,
         testable=~near_no_data(valid, px["edge"]),
+        min_intensity=db_to_intensity(min_db),
     )
     rr, cc = np.nonzero(hits)
     return group_candidates(
@@ -405,6 +404,7 @@ def detect_geotiff(
     land_buffer_m: float = GFW_LAND_BUFFER_M,
     out_dir: Path | str | None = None,
     overwrite: bool = False,
+    min_db: float | None = None,
 ) -> Path:
     """
     Run GFW's CFAR over a converted backscatter GeoTIFF (linear, dB, or Sentinel-1 amplitude DN; on a projected grid) and
@@ -413,6 +413,10 @@ def detect_geotiff(
     Pixels finer than resolution_m are averaged in whole blocks to about it first (0 keeps the GeoTIFF's pixels).
     Pixels within edge_buffer_m of the GeoTIFF's no data aren't tested. land_mask is a local vector file of land
     polygons; land, grown by land_buffer_m, is left out of both the test and every background ring.
+
+    min_db (not in GFW's method; None, the default, turns it off) lets only pixels at least that bright be
+    candidates. It is compared in the GeoTIFF's own backscatter (e.g. sigma0 or gamma0) after averaging to
+    resolution_m. DN GeoTIFFs are uncalibrated, so it can't be used on them.
     """
     tif_path = Path(tif_path)
     stem = tif_path.stem
@@ -437,6 +441,11 @@ def detect_geotiff(
                 f"{tif_path.name} is not on a projected (meter) grid; run CFAR on a GeoTIFF converted without --crs"
             )
         kind = value_kind(src, stem)
+        if min_db is not None and kind == "amplitude":
+            raise ValueError(
+                f"{tif_path.name} holds uncalibrated DN, so --min-db can't be applied to it; leave --min-db out for "
+                "DN GeoTIFFs"
+            )
         native_m = max(abs(src.res[0]), abs(src.res[1]))
         factor = max(1, round(resolution_m / native_m)) if resolution_m else 1
         pixel_m = native_m * factor
@@ -451,6 +460,14 @@ def detect_geotiff(
             else None
         )
         crs, tags = src.crs, src.tags()
+        # Filtering changes the clutter statistics the threshold was tuned for
+        speckle = tags.get("SPECKLE_FILTER", "none")
+        if speckle != "none":
+            print(
+                f"    Warning: {tif_path.name} is speckle filtered ({speckle}), but the threshold was tuned on "
+                "unfiltered imagery, so expect extra detections; for detection, convert the scene without "
+                "--lee, --kuan or --refined-lee"
+            )
 
         # Row blocks so a full scene never has to fit in memory, each read with enough rows above and below that
         # the rows kept come out the same as if the whole scene were processed at once
@@ -479,7 +496,12 @@ def detect_geotiff(
                     block[on_land == 1] = np.nan
 
             hits, mean, std = cfar_candidates(
-                block, px["inner"], px["outer"], threshold, testable
+                block,
+                px["inner"],
+                px["outer"],
+                threshold,
+                testable,
+                min_intensity=db_to_intensity(min_db),
             )
             hits[: r0 - top] = False
             hits[r1 - top :] = False
@@ -545,6 +567,7 @@ def detect_geotiff(
             "pixel_m": pixel_m,
             "pixels": px,
             "sieve": sieve,
+            "min_db": min_db,
             "edge_buffer_m": edge_buffer_m,
             "land_mask": Path(land_mask).name if land_mask else None,
             "land_buffer_m": land_buffer_m if land_mask else None,
@@ -554,6 +577,8 @@ def detect_geotiff(
     # e.g. the JAXA credit on PALSAR-2 GeoTIFFs
     if "ATTRIBUTION" in tags:
         collection["cfar"]["attribution"] = tags["ATTRIBUTION"]
+    if speckle != "none":
+        collection["cfar"]["speckle_filter"] = speckle
     out_path.write_text(json.dumps(collection))
 
     print(f"    {len(features)} targets -> {out_path.name}")
@@ -640,6 +665,15 @@ def main():
         help="Drop candidates that touch no other candidate (GFW's use_seive; off in its runs).",
     )
     group.add_argument(
+        "--min-db",
+        type=float,
+        metavar="DB",
+        help="Only pixels at least this bright can be candidates, in dB of the GeoTIFF's own backscatter (e.g. "
+        "gamma0 for ALOS-2 and NISAR GCOV), after averaging to --resolution-m. Not part of GFW's method, and off "
+        "by default. 0 suits Sentinel-1 co-pol sigma0; L-band and cross-pol targets are often dimmer. Can't be "
+        "used on DN GeoTIFFs.",
+    )
+    group.add_argument(
         "--edge-buffer-m",
         type=non_negative,
         default=GFW_EDGE_BUFFER_M,
@@ -692,10 +726,11 @@ def main():
                     land_buffer_m=args.land_buffer_m,
                     out_dir=args.out_dir,
                     overwrite=args.overwrite,
+                    min_db=args.min_db,
                 )
             )
         # OSError: missing/unreadable GeoTIFF or write failure; ValueError: not backscatter, not projected, too many
-        # candidates; RuntimeError: unreadable land mask
+        # candidates, --min-db on DN; RuntimeError: unreadable land mask
         except (OSError, ValueError, RuntimeError) as exc:
             print(f"  FAILED: {exc}")
             failures.append((name, str(exc)))
