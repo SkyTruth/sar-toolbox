@@ -29,6 +29,7 @@ def file_name(download_url: str) -> str:
 
 def download_scene(client, granule_name: str, download_url: str) -> Path:
     outfile_path = Path(ALOS2_TIF_PATH) / f"{granule_name}.tif"
+    outfile_path.parent.mkdir(parents=True, exist_ok=True)
 
     if outfile_path.exists():
         print(f"    Skipping {granule_name} (already exists)")
