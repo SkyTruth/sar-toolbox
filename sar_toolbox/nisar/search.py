@@ -3,36 +3,50 @@ from datetime import UTC, datetime
 
 import polars as pl
 
-from sar_toolbox.utils.variables import (
+from sar_toolbox.nisar.config import (
+    NISAR_DATA_MATURITY,
+    NISAR_DATASET,
+    NISAR_DEFAULT_PROCESSING_LEVEL,
+    NISAR_GRANULE_CSV_PATH,
+)
+from sar_toolbox.providers import asf
+from sar_toolbox.providers.asf import (
     ASF_API_BASE,
-    ASF_DATA_MATURITY,
-    ASF_DATASET,
-    ASF_DEFAULT_PROCESSING_LEVEL,
     ASF_OUT,
-    GRANULE_CSV_PATH,
+)
+from sar_toolbox.utils.variables import (
     REQUEST_DATE,
     SEARCH_AOIS,
 )
 
 
-def construct_api_search(
+def search_scenes(
     bbox: str,
     start: str,
     end: str,
     url_base: str = ASF_API_BASE,
-    dataset: str = ASF_DATASET,
-    processing_level: str = ASF_DEFAULT_PROCESSING_LEVEL,
+    dataset: str = NISAR_DATASET,
+    processing_level: str = NISAR_DEFAULT_PROCESSING_LEVEL,
     request_info: str = REQUEST_DATE,
-    data_maturity: str = ASF_DATA_MATURITY,
+    data_maturity: str = NISAR_DATA_MATURITY,
     out: str = ASF_OUT,
     location: str | None = None,
 ) -> pl.DataFrame:
-    api_query_url = f"{url_base}?dataset={dataset}&processingLevel={processing_level}&dataMaturity={data_maturity}&bbox={bbox}&start={start}&end={end}&output={out}"
+    """Search ASF for NISAR granules, save the results to NISAR_GRANULE_CSV_PATH and print a summary."""
+    df = asf.search_granules(
+        dataset=dataset,
+        processing_level=processing_level,
+        bbox=bbox,
+        start=start,
+        end=end,
+        data_maturity=data_maturity,
+        out=out,
+        url_base=url_base,
+    )
     location_part = f"_{location}" if location is not None else ""
-    df = pl.read_csv(api_query_url)
-    GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
+    NISAR_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
     df.write_csv(
-        GRANULE_CSV_PATH
+        NISAR_GRANULE_CSV_PATH
         / f"{dataset}_{processing_level}{location_part}_granules_{start}-{end}_requestMade{request_info}.{out}"
     )
     print(
@@ -57,20 +71,20 @@ def main() -> None:
     )
     parser.add_argument(
         "--dataset",
-        default=ASF_DATASET,
+        default=NISAR_DATASET,
         help=("ASF Dataset Name. Currently anything other than NISAR will break."),
     )
     parser.add_argument(
         "--processing-level",
-        default=ASF_DEFAULT_PROCESSING_LEVEL,
+        default=NISAR_DEFAULT_PROCESSING_LEVEL,
         choices=["GSLC", "GOFF", "GCOV", "GUNW", "SME2"],
         help=(
-            f"NISAR product type ({ASF_DEFAULT_PROCESSING_LEVEL} default). GSLC = Geocoded Single Look Complex, level 2. GOFF = Geocoded Pixel Offsets, level 2. GCOV = Geocoded Polarimetric Covariance Matrix, level 2. GUNW = Geocoded Unwrapped Interferogram, level 2. SME2 = Soil Moisture, level 3."
+            f"NISAR product type ({NISAR_DEFAULT_PROCESSING_LEVEL} default). GSLC = Geocoded Single Look Complex, level 2. GOFF = Geocoded Pixel Offsets, level 2. GCOV = Geocoded Polarimetric Covariance Matrix, level 2. GUNW = Geocoded Unwrapped Interferogram, level 2. SME2 = Soil Moisture, level 3."
         ),
     )
     parser.add_argument(
         "--data_maturity",
-        default=ASF_DATA_MATURITY,
+        default=NISAR_DATA_MATURITY,
         help=(
             "Calibration maturity; PROVISIONAL is only valid option right now. VALIDATED has no granules yet."
         ),
@@ -122,7 +136,7 @@ def main() -> None:
 
     request_date = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
 
-    construct_api_search(
+    search_scenes(
         dataset=args.dataset,
         processing_level=args.processing_level,
         request_info=request_date,

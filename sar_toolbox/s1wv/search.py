@@ -6,12 +6,14 @@ import shapely
 from pyreqwest.client import SyncClientBuilder
 from shapely.geometry import Polygon, box, shape
 
-from sar_toolbox.utils.geometry import centre_lon_lat, unwrap_antimeridian
-from sar_toolbox.utils.variables import (
-    CDSE_CATALOGUE_URL,
-    REQUEST_DATE,
+from sar_toolbox.providers import cdse
+from sar_toolbox.s1wv.config import (
     S1WV_GRANULE_CSV_PATH,
     S1WV_PRODUCT_TYPE,
+)
+from sar_toolbox.utils.geometry import centre_lon_lat, unwrap_antimeridian
+from sar_toolbox.utils.variables import (
+    REQUEST_DATE,
     SEARCH_AOIS,
 )
 
@@ -31,7 +33,6 @@ SCHEMA = {
     "Center Lat": pl.Float64,
     "Footprint WKT": pl.String,
 }
-PAGE_SIZE = 1000  # CDSE's maximum $top
 
 
 def odata_filter(aoi: Polygon, start: date, end: date) -> str:
@@ -47,34 +48,6 @@ def odata_filter(aoi: Polygon, start: date, end: date) -> str:
     )
 
 
-def search_products(client, aoi: Polygon, start: date, end: date) -> list[dict]:
-    """Every matching product (with its attributes), following CDSE's paging."""
-    products: list[dict] = []
-    query = {
-        "$filter": odata_filter(aoi, start, end),
-        "$expand": "Attributes",
-        "$orderby": "ContentDate/Start asc",
-        "$top": str(PAGE_SIZE),
-    }
-    skip = 0
-    while True:
-        resp = (
-            client.get(f"{CDSE_CATALOGUE_URL}/Products")
-            .query(query | {"$skip": str(skip)})
-            .build()
-            .send()
-        )
-        if resp.status != 200:
-            raise RuntimeError(
-                f"{resp.status} from the CDSE catalogue: {resp.text()[:300]}"
-            )
-        page = resp.json()["value"]
-        products += page
-        if len(page) < PAGE_SIZE:
-            return products
-        skip += PAGE_SIZE
-
-
 def dedupe_reprocessed(products: list[dict]) -> list[dict]:
     """Reprocessed copies differ only in the final 4-character product ID; keep the most recently published."""
     latest: dict[str, dict] = {}
@@ -87,7 +60,7 @@ def dedupe_reprocessed(products: list[dict]) -> list[dict]:
 
 def vignette_rows(product: dict, aoi: Polygon) -> list[dict]:
     """The product's vignettes that intersect the AOI. Footprint parts are in acquisition order, so a part's
-    index is the vignette number s1wv_dl uses to find its measurement file (and checks against the annotation)."""
+    index is the vignette number s1wv.download uses to find its measurement file (and checks against the annotation)."""
     attrs = {a["Name"]: a["Value"] for a in product["Attributes"]}
     name = product["Name"].removesuffix(".SAFE")
     parts = shapely.get_parts(shape(product["GeoFootprint"]))
@@ -118,7 +91,7 @@ def vignette_rows(product: dict, aoi: Polygon) -> list[dict]:
     return rows
 
 
-def construct_cdse_search(
+def search_vignettes(
     bbox: str,
     start: str,
     end: str,
@@ -129,8 +102,9 @@ def construct_cdse_search(
     aoi = box(min_lon, min_lat, max_lon, max_lat)
 
     with SyncClientBuilder().timeout(timedelta(seconds=120)).build() as client:
-        products = search_products(
-            client, aoi, date.fromisoformat(start), date.fromisoformat(end)
+        products = cdse.search_products(
+            client,
+            odata_filter(aoi, date.fromisoformat(start), date.fromisoformat(end)),
         )
     products = dedupe_reprocessed(products)
 
@@ -213,7 +187,7 @@ def main() -> None:
 
     request_date = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
 
-    construct_cdse_search(
+    search_vignettes(
         bbox=bbox,
         start=args.start,
         end=args.end,

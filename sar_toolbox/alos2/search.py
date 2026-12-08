@@ -9,8 +9,7 @@ import polars as pl
 from pyreqwest.client import SyncClientBuilder
 from shapely.geometry import box, shape
 
-from sar_toolbox.utils.geometry import unwrap_antimeridian
-from sar_toolbox.utils.variables import (
+from sar_toolbox.alos2.config import (
     ALOS2_GRANULE_CSV_PATH,
     ALOS2_HH_ONLY_MODES,
     ALOS2_MODES,
@@ -20,6 +19,9 @@ from sar_toolbox.utils.variables import (
     ALOS2_ORBITS_PER_DAY,
     JAXA_L22_BUCKET_URL,
     JAXA_L22_PREFIX,
+)
+from sar_toolbox.utils.geometry import unwrap_antimeridian
+from sar_toolbox.utils.variables import (
     REQUEST_DATE,
     SEARCH_AOIS,
 )
@@ -124,7 +126,7 @@ def fetch_footprint(client, scene_id: str):
     return unwrap_antimeridian(shape(resp.json()["geometry"]))
 
 
-def construct_s3_search(
+def search_scenes(
     bbox: str,
     start: str,
     end: str,
@@ -256,7 +258,7 @@ def main() -> None:
 
     request_date = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
 
-    construct_s3_search(
+    search_scenes(
         bbox=bbox,
         start=args.start,
         end=args.end,
