@@ -2192,16 +2192,18 @@ dependencies = [
     { name = "fsspec", extra = ["http"] },
     { name = "geopandas" },
     { name = "h5py" },
-    { name = "ipyleaflet" },
+    { name = "numpy" },
     { name = "polars" },
     { name = "pyreqwest" },
     { name = "python-dotenv" },
     { name = "rasterio" },
+    { name = "shapely" },
     { name = "tqdm" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "ipyleaflet" },
     { name = "jupyterlab" },
     { name = "ruff" },
 ]
@@ -2212,16 +2214,18 @@ requires-dist = [
     { name = "fsspec", extras = ["http"], specifier = ">=2026.7.0" },
     { name = "geopandas", specifier = ">=1.2.0" },
     { name = "h5py", specifier = ">=3.16.0" },
-    { name = "ipyleaflet", specifier = ">=0.20.0" },
+    { name = "numpy", specifier = ">=2.5.3" },
     { name = "polars", specifier = ">=1.44.1,<2" },
     { name = "pyreqwest", specifier = ">=0.12.4" },
     { name = "python-dotenv", specifier = ">=1.2.3" },
     { name = "rasterio", specifier = ">=1.5.1" },
+    { name = "shapely", specifier = ">=2.2.0" },
     { name = "tqdm", specifier = ">=4.70.0" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "ipyleaflet", specifier = ">=0.20.0" },
     { name = "jupyterlab", specifier = ">=4.6.4" },
     { name = "ruff", specifier = ">=0.16.5" },
 ]

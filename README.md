@@ -70,6 +70,8 @@ uv add --editable path/to/sar-toolbox
 
 An editable install from a clone behaves exactly like working in the repo: it uses the clone's `.env`, `data/` and `sar_toolbox/utils/aois.py`, so the setup below is optional.
 
+The map viewer notebook (`notebooks/viewer.ipynb`) also needs `ipyleaflet`, which is in the repo's `dev` dependency group rather than the package's dependencies, so install it alongside if you use the viewer: `pip install ipyleaflet` (or `uv add ipyleaflet`).
+
 ## Set up (installed from GitHub)
 
 1. **Choose a data folder.** Every download, search CSV and GeoTIFF goes here, in one subfolder per sensor and step (`nisar_geotiffs/`, `s1wv_safe_files/`, ...). Pick a folder only sar-toolbox writes to: the `*-access` commands delete each downloaded source scene from their download subfolder once it's converted (unless you pass `--keep-h5` / `--keep-tif` / `--keep-slc`). sar-toolbox never picks a folder by itself. Until one is chosen, every command stops and asks for it.

@@ -12,11 +12,12 @@ dependencies = [
     "fsspec[http]>=2026.7.0",
     "geopandas>=1.2.0",
     "h5py>=3.16.0",
-    "ipyleaflet>=0.20.0",
+    "numpy>=2.5.3",
     "polars>=1.44.1,<2",
     "pyreqwest>=0.12.4",
     "python-dotenv>=1.2.3",
     "rasterio>=1.5.1",
+    "shapely>=2.2.0",
     "tqdm>=4.70.0",
 ]
 
@@ -41,6 +42,7 @@ sar-aoi = "sar_toolbox.utils.generate_aoi_details:main"
 
 [dependency-groups]
 dev = [
+    "ipyleaflet>=0.20.0",
     "jupyterlab>=4.6.4",
     "ruff>=0.16.5",
 ]
