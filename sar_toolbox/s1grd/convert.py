@@ -1,6 +1,6 @@
 """
-Convert Sentinel-1 GRD measurement files (IW GRDH or EW GRDM) to calibrated, geocoded GeoTIFFs. Shared by
-s1iw_grd.convert and s1ew_grd.convert, which pass their GrdSettings.
+Convert Sentinel-1 GRD measurement files (IW GRDH or EW GRDM) to calibrated, geocoded GeoTIFFs. The mode, and
+with it the pixel size and speckle level, comes from the product name (config.settings_from_name).
 
 Per polarization, in radar geometry and in row blocks (so whole scenes never have to fit in memory):
 1. Calibration with the product's lookup tables: DN^2 / A_sigma^2 (or A_gamma for gamma0).
@@ -8,7 +8,7 @@ Per polarization, in radar geometry and in row blocks (so whole scenes never hav
 3. Thermal noise removal: the calibrated noise, noise / A^2, is subtracted, and values are raised to
    MIN_BACKSCATTER where noise wins: sigma0 = (DN^2 - noise) / A_sigma^2.
    The filter runs before this because speckle is purely multiplicative only with the noise still in, at the
-   ENL the settings give. After subtracting, dark cross-pol sea reads as an ENL of ~0.5, which the filter would
+   mode's ENL. After subtracting, dark cross-pol sea reads as an ENL of ~0.5, which the filter would
    take for texture and barely smooth.
    "dn" skips calibration and noise removal, and keeps the product's own DN, which is what Cerulean's model reads.
 4. Geocoding onto a north-up grid with a thin-plate spline through the annotation's tie points, using bilinear
@@ -44,11 +44,13 @@ from sar_toolbox.s1grd.annotation import (
     read_noise,
     sidecar_paths,
 )
-from sar_toolbox.s1grd.settings import (
+from sar_toolbox.s1grd.config import (
     MIN_BACKSCATTER,
     QUANTITIES,
     S1_ATTRIBUTION,
-    GrdSettings,
+    S1_GRD_GEOTIFF_PATH,
+    S1_GRD_SAFE_PATH,
+    settings_from_name,
 )
 from sar_toolbox.utils.geometry import epsg_crs, utm_crs
 from sar_toolbox.utils.raster import is_url
@@ -79,10 +81,10 @@ WARP_THREADS = min(os.cpu_count() or 1, 8)
 GDAL_CACHE_BYTES = 256 * 2**20
 
 
-def resolve_source(settings: GrdSettings, source) -> tuple[Path | str, str, str]:
+def resolve_source(source) -> tuple[Path | str, str, str]:
     """
     (source, product name, measurement file name) for a measurement URL (read remotely), a local measurement
-    .tiff path, or a bare file name looked up in settings.safe_path/<product>/measurement/.
+    .tiff path, or a bare file name looked up in S1_GRD_SAFE_PATH/<product>/measurement/.
     """
     if is_url(source):
         m = MEASUREMENT_URL_RE.search(str(source))
@@ -92,7 +94,7 @@ def resolve_source(settings: GrdSettings, source) -> tuple[Path | str, str, str]
     path = Path(source)
     if not path.exists():
         name = path.name if path.name.endswith(".tiff") else f"{path.name}.tiff"
-        matches = list(settings.safe_path.glob(f"*/measurement/{name}"))
+        matches = list(S1_GRD_SAFE_PATH.glob(f"*/measurement/{name}"))
         if matches:
             path = matches[0]
     if not path.exists():
@@ -248,7 +250,6 @@ def output_grid(
 
 
 def output_path(
-    settings: GrdSettings,
     product_name: str,
     polarization: str,
     quantity: str = "sigma0",
@@ -273,13 +274,12 @@ def output_path(
     if aoi_name:
         suffix += f"_{aoi_name}"
     return (
-        Path(out_dir or settings.geotiff_path)
+        Path(out_dir or S1_GRD_GEOTIFF_PATH)
         / f"{product_name}_{polarization}_{suffix}.tif"
     )
 
 
 def convert_scene_to_geotiff(
-    settings: GrdSettings,
     source: Path | str,
     quantity: str = "sigma0",
     db: bool = False,
@@ -296,13 +296,14 @@ def convert_scene_to_geotiff(
     Convert one polarization of a GRD scene to a geocoded GeoTIFF of sigma0 (default), gamma0 (quantity="gamma0")
     or the product's own DN (quantity="dn", uint16 with 0 as nodata, as Cerulean reads GRD).
 
-    source is a measurement .tiff (a path, or a file name looked up in settings.safe_path), whose annotation,
+    source is a measurement .tiff (a path, or a file name looked up in S1_GRD_SAFE_PATH), whose annotation,
     calibration and noise XMLs sit beside it in the .SAFE layout that download writes; or the measurement file's
     CDSE URL (download.measurement_url), which reads only the part of the file a bbox needs, with the XMLs
     already downloaded (download.download_sidecars) and auth for the login.
     db writes sigma0/gamma0 in dB. bbox ([min_lon, min_lat, max_lon, max_lat]) crops, and aoi_name is added to the
     file name. The output is on the UTM zone of the scene's centre (of the bbox's, for a crop) unless dst_crs
-    (e.g. "EPSG:4326") is given. speckle (e.g. SpeckleFilter("lee", 5)) filters with settings.speckle_enl.
+    (e.g. "EPSG:4326") is given. speckle (e.g. SpeckleFilter("lee", 5)) filters with the mode's speckle_enl.
+    IW or EW, and with it the pixel size and speckle level, comes from the product name.
     """
     if quantity not in QUANTITIES:
         raise ValueError(
@@ -310,19 +311,19 @@ def convert_scene_to_geotiff(
         )
     if db and quantity == "dn":
         raise ValueError("dn is written as DN, not dB")
-    source, product_name, measurement_name = resolve_source(settings, source)
+    source, product_name, measurement_name = resolve_source(source)
+    settings = settings_from_name(product_name)
     remote = is_url(source)
-    paths = sidecar_paths(settings.safe_path / product_name, measurement_name)
+    paths = sidecar_paths(S1_GRD_SAFE_PATH / product_name, measurement_name)
     for kind, path in paths.items():
         if not path.exists():
             raise FileNotFoundError(
-                f"{kind} file {path} not found; download the scene with {settings.command}-download"
+                f"{kind} file {path} not found; download the scene with s1-grd-download"
             )
     ann = read_annotation(paths["annotation"])
     polarization = measurement_polarization(measurement_name)
 
     out_path = output_path(
-        settings,
         product_name,
         polarization,
         quantity,
@@ -392,7 +393,7 @@ def convert_scene_to_geotiff(
                 "START_TIME": ann["start"],
                 "INCIDENCE_ANGLE_MID_SWATH_DEG": f"{ann['incidence_deg']:.2f}",
                 "IPF_VERSION": read_ipf_version(
-                    settings.safe_path / product_name / "manifest.safe"
+                    S1_GRD_SAFE_PATH / product_name / "manifest.safe"
                 )
                 or "unknown",
                 "UNITS": units(quantity, db, paths["calibration"]),
@@ -563,9 +564,7 @@ def write_output(
             )
 
 
-def convert_scenes_to_geotiff(
-    settings: GrdSettings, sources: list, **kwargs
-) -> list[Path]:
+def convert_scenes_to_geotiff(sources: list, **kwargs) -> list[Path]:
     """Convert a list of measurement files (see convert_scene_to_geotiff for the options)."""
     tifs: list[Path] = []
     failures: list[tuple[str, str]] = []
@@ -573,7 +572,7 @@ def convert_scenes_to_geotiff(
         name = Path(str(source)).name
         print(f"Converting {i}/{len(sources)} {name}")
         try:
-            tifs.append(convert_scene_to_geotiff(settings, source, **kwargs))
+            tifs.append(convert_scene_to_geotiff(source, **kwargs))
 
         # OSError: missing/unreadable tiff or XML, or tif write failure (includes RasterioIOError)
         # ValueError: unreadable lookup table, or bbox outside the scene
@@ -612,10 +611,10 @@ def add_quantity_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def main(settings: GrdSettings) -> None:
+def main() -> None:
     parser = argparse.ArgumentParser(
-        description=f"Convert downloaded {settings.label} measurement files to calibrated, geocoded GeoTIFFs "
-        "(noise-removed sigma0 by default)."
+        description="Convert downloaded Sentinel-1 IW GRDH or EW GRDM measurement files to calibrated, geocoded "
+        "GeoTIFFs (noise-removed sigma0 by default). The mode comes from each file's name."
     )
     parser.add_argument(
         "--tiff",
@@ -623,7 +622,7 @@ def main(settings: GrdSettings) -> None:
         dest="tiff",
         nargs="+",
         required=True,
-        help=f"One or more measurement .tiff files (looked up in {settings.safe_path}/*/measurement/).",
+        help=f"One or more measurement .tiff files (looked up in {S1_GRD_SAFE_PATH}/*/measurement/).",
     )
     parser.add_argument(
         "--inspect",
@@ -664,8 +663,8 @@ def main(settings: GrdSettings) -> None:
         "--outdir",
         "--outpath",
         dest="out_dir",
-        default=settings.geotiff_path,
-        help=f"Folder to write GeoTIFFs to; created if missing. Defaults to {settings.geotiff_path}.",
+        default=S1_GRD_GEOTIFF_PATH,
+        help=f"Folder to write GeoTIFFs to; created if missing. Defaults to {S1_GRD_GEOTIFF_PATH}.",
     )
     add_speckle_arguments(parser, SPECKLE_WINDOW)
     args = parser.parse_args()
@@ -677,14 +676,13 @@ def main(settings: GrdSettings) -> None:
 
     if args.inspect:
         for tiff in args.tiff:
-            _, product_name, name = resolve_source(settings, tiff)
+            _, product_name, name = resolve_source(tiff)
             ann = read_annotation(
-                sidecar_paths(settings.safe_path / product_name, name)["annotation"]
+                sidecar_paths(S1_GRD_SAFE_PATH / product_name, name)["annotation"]
             )
             print({k: v for k, v in ann.items() if k != "tie_points"})
         return
     convert_scenes_to_geotiff(
-        settings,
         args.tiff,
         quantity=args.quantity,
         db=args.db,

@@ -1,6 +1,6 @@
 """
-Search the CDSE catalogue for Sentinel-1 GRD scenes (IW GRDH or EW GRDM), one row per product. Shared by
-s1iw_grd.search and s1ew_grd.search, which pass their GrdSettings.
+Search the CDSE catalogue for Sentinel-1 GRD scenes, IW GRDH or EW GRDM (--mode iw or --mode ew), one row per
+product.
 """
 
 import argparse
@@ -11,7 +11,12 @@ from pyreqwest.client import SyncClientBuilder
 from shapely.geometry import Polygon, box, shape
 
 from sar_toolbox.providers import cdse
-from sar_toolbox.s1grd.settings import GrdSettings
+from sar_toolbox.s1grd.config import (
+    MODES,
+    S1_GRD_GRANULE_CSV_PATH,
+    GrdSettings,
+    mode_settings,
+)
 from sar_toolbox.utils.geometry import centre_lon_lat, unwrap_antimeridian
 from sar_toolbox.utils.variables import (
     REQUEST_DATE,
@@ -81,17 +86,19 @@ def scene_row(product: dict) -> dict:
 
 
 def search_scenes(
-    settings: GrdSettings,
     bbox: str,
     start: str,
     end: str,
+    mode: str,
     request_info: str = REQUEST_DATE,
     location: str | None = None,
 ) -> pl.DataFrame:
     """
-    Scenes of this product type intersecting bbox ("min_lon,min_lat,max_lon,max_lat") between start and end
-    (YYYY-MM-DD, inclusive), oldest first. Also saved as a CSV in settings.granule_csv_path.
+    Scenes of mode "iw" (IW GRDH) or "ew" (EW GRDM) intersecting bbox ("min_lon,min_lat,max_lon,max_lat") between
+    start and end (YYYY-MM-DD, inclusive), oldest first. Also saved as a CSV in S1_GRD_GRANULE_CSV_PATH, named for
+    the product type.
     """
+    settings = mode_settings(mode)
     min_lon, min_lat, max_lon, max_lat = (float(v) for v in bbox.split(","))
     aoi = box(min_lon, min_lat, max_lon, max_lat)
 
@@ -109,9 +116,9 @@ def search_scenes(
     )
 
     location_part = f"_{location}" if location is not None else ""
-    settings.granule_csv_path.mkdir(parents=True, exist_ok=True)
+    S1_GRD_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
     df.write_csv(
-        settings.granule_csv_path
+        S1_GRD_GRANULE_CSV_PATH
         / f"S1_{settings.product_type}{location_part}_granules_{start}-{end}_requestMade{request_info}.csv"
     )
     if df.is_empty():
@@ -134,10 +141,21 @@ def search_scenes(
     return df
 
 
-def main(settings: GrdSettings) -> None:
-    parser = argparse.ArgumentParser(
-        description=f"Search the CDSE catalogue for a csv file of {settings.label} scenes."
+def add_mode_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--mode",
+        required=True,
+        type=str.lower,
+        choices=list(MODES),
+        help="iw for IW GRDH (10 m) or ew for EW GRDM (40 m).",
     )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Search the CDSE catalogue for a csv file of Sentinel-1 IW GRDH or EW GRDM scenes."
+    )
+    add_mode_argument(parser)
     aoi_group = parser.add_mutually_exclusive_group(required=True)
     aoi_group.add_argument(
         "--bbox",
@@ -173,10 +191,10 @@ def main(settings: GrdSettings) -> None:
     bbox = SEARCH_AOIS[args.aoi]["bbox"] if args.aoi else args.bbox
 
     search_scenes(
-        settings,
         bbox=bbox,
         start=args.start,
         end=args.end,
+        mode=args.mode,
         request_info=datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ"),
         location=args.location or args.aoi,
     )

@@ -375,16 +375,14 @@ def find_geotiff(scene: Path | str) -> Path:
         # Imported here so the detector itself works without a data folder set up
         from sar_toolbox.alos2.config import ALOS2_GEOTIFF_PATH
         from sar_toolbox.nisar.config import NISAR_GEOTIFF_PATH
-        from sar_toolbox.s1ew_grd.config import S1EW_GRD_GEOTIFF_PATH
-        from sar_toolbox.s1iw_grd.config import S1IW_GRD_GEOTIFF_PATH
+        from sar_toolbox.s1grd.config import S1_GRD_GEOTIFF_PATH
         from sar_toolbox.s1wv.config import S1WV_GEOTIFF_PATH
 
         for folder in (
             NISAR_GEOTIFF_PATH,
             ALOS2_GEOTIFF_PATH,
             S1WV_GEOTIFF_PATH,
-            S1IW_GRD_GEOTIFF_PATH,
-            S1EW_GRD_GEOTIFF_PATH,
+            S1_GRD_GEOTIFF_PATH,
         ):
             if (folder / path.name).exists():
                 return folder / path.name

@@ -1,6 +1,6 @@
 """
-Search, then crop or download and convert Sentinel-1 GRD scenes (IW GRDH or EW GRDM) for a saved AOI in one
-run. Shared by s1iw_grd.access and s1ew_grd.access, which pass their GrdSettings.
+Search, then crop or download and convert Sentinel-1 GRD scenes, IW GRDH or EW GRDM (--mode iw or --mode ew), for
+a saved AOI in one run.
 """
 
 import argparse
@@ -17,6 +17,12 @@ from tqdm import tqdm
 from sar_toolbox.processing.speckle import add_speckle_arguments
 from sar_toolbox.providers import cdse
 from sar_toolbox.providers.cdse import CDSE_MAX_DOWNLOADS, CdseAuth, cdse_client
+from sar_toolbox.s1grd.config import (
+    MODES,
+    S1_GRD_GEOTIFF_PATH,
+    S1_GRD_SAFE_PATH,
+    mode_settings,
+)
 from sar_toolbox.s1grd.convert import (
     add_quantity_arguments,
     convert_scene_to_geotiff,
@@ -30,14 +36,12 @@ from sar_toolbox.s1grd.download import (
     pick_polarizations,
     product_dir,
 )
-from sar_toolbox.s1grd.search import search_scenes
-from sar_toolbox.s1grd.settings import GrdSettings
+from sar_toolbox.s1grd.search import add_mode_argument, search_scenes
 from sar_toolbox.utils.geometry import crop_pixels, epsg_crs
 from sar_toolbox.utils.variables import SEARCH_AOIS, SPECKLE_WINDOW
 
 
 def process_scene(
-    settings: GrdSettings,
     row: dict,
     tokens: dict,
     remote: bool,
@@ -62,7 +66,6 @@ def process_scene(
             )
             for pol, file in files.items():
                 out_path = output_path(
-                    settings,
                     name,
                     pol,
                     args.quantity,
@@ -77,8 +80,8 @@ def process_scene(
                     print(f"    Skipping {out_path.name} (already exists)")
                     tifs.append(out_path)
                     continue
-                download_sidecars(client, auth, settings, row, file)
-                local = product_dir(settings, name) / "measurement" / file
+                download_sidecars(client, auth, row, file)
+                local = product_dir(name) / "measurement" / file
                 if remote and not local.exists():
                     source = measurement_url(row, file)
                 else:
@@ -91,13 +94,12 @@ def process_scene(
                             row["Product Id"],
                             name,
                             ["measurement", file],
-                            settings.safe_path,
+                            S1_GRD_SAFE_PATH,
                         )
                     used_local.append(local)
                     source = local
                 tifs.append(
                     convert_scene_to_geotiff(
-                        settings,
                         source,
                         quantity=args.quantity,
                         db=args.db,
@@ -121,11 +123,12 @@ def process_scene(
     return tifs, None, output.getvalue()
 
 
-def main(settings: GrdSettings) -> None:
+def main() -> None:
     parser = argparse.ArgumentParser(
-        description=f"Search, crop or download, and convert {settings.label} scenes for a saved AOI in one run "
-        "(noise-removed sigma0 by default)."
+        description="Search, crop or download, and convert Sentinel-1 IW GRDH or EW GRDM scenes for a saved AOI in "
+        "one run (noise-removed sigma0 by default)."
     )
+    add_mode_argument(parser)
     parser.add_argument(
         "--aoi",
         required=True,
@@ -148,8 +151,11 @@ def main(settings: GrdSettings) -> None:
         "--crop",
         action="store_true",
         help="Crop the GeoTIFFs to the AOI bbox, reading only that area from CDSE instead of downloading whole "
-        f"files (up to {settings.remote_max_pixels / 1e6:g} Mpx per polarization); by default the whole scene "
-        "is written.",
+        "files (up to "
+        + ", ".join(
+            f"{s.remote_max_pixels / 1e6:g} Mpx for {m}" for m, s in MODES.items()
+        )
+        + ", per polarization); by default the whole scene is written.",
     )
     parser.add_argument(
         "--keep-tiff",
@@ -161,8 +167,8 @@ def main(settings: GrdSettings) -> None:
         "--out-dir",
         "--outpath",
         dest="out_dir",
-        default=settings.geotiff_path,
-        help=f"Folder to write GeoTIFFs to; created if missing. Defaults to {settings.geotiff_path}.",
+        default=S1_GRD_GEOTIFF_PATH,
+        help=f"Folder to write GeoTIFFs to; created if missing. Defaults to {S1_GRD_GEOTIFF_PATH}.",
     )
     parser.add_argument(
         "--overwrite",
@@ -190,6 +196,7 @@ def main(settings: GrdSettings) -> None:
         )
     if args.db and args.quantity == "dn":
         parser.error("--db can't be used with --dn")
+    settings = mode_settings(args.mode)
 
     bbox_str = SEARCH_AOIS[args.aoi]["bbox"]
     crop_bbox = [float(v) for v in bbox_str.split(",")] if args.crop else None
@@ -207,7 +214,11 @@ def main(settings: GrdSettings) -> None:
     )
 
     granules = search_scenes(
-        settings, bbox=bbox_str, start=args.start, end=args.end, location=args.aoi
+        bbox=bbox_str,
+        start=args.start,
+        end=args.end,
+        mode=args.mode,
+        location=args.aoi,
     )
     scenes = granules.unique(subset="Granule Name", keep="first", maintain_order=True)
     offline = scenes.filter(~pl.col("Online"))
@@ -233,9 +244,9 @@ def main(settings: GrdSettings) -> None:
         ) as bar,
     ):
         futures = {
-            pool.submit(
-                process_scene, settings, row, tokens, remote, crop_bbox, args
-            ): row["Granule Name"]
+            pool.submit(process_scene, row, tokens, remote, crop_bbox, args): row[
+                "Granule Name"
+            ]
             for row in scenes.iter_rows(named=True)
         }
         for future in as_completed(futures):

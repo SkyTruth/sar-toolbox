@@ -1,7 +1,6 @@
 """
-Download Sentinel-1 GRD scenes (IW GRDH or EW GRDM) from CDSE: each polarization's measurement GeoTIFF and the
-annotation, calibration and noise XMLs it needs, rather than the whole .SAFE. Shared by s1iw_grd.download and
-s1ew_grd.download, which pass their GrdSettings.
+Download Sentinel-1 GRD scenes (IW GRDH or EW GRDM, as listed in a search CSV) from CDSE: each polarization's
+measurement GeoTIFF and the annotation, calibration and noise XMLs it needs, rather than the whole .SAFE.
 """
 
 import argparse
@@ -14,21 +13,21 @@ from pyreqwest.exceptions import RequestError
 from sar_toolbox.providers import cdse
 from sar_toolbox.providers.cdse import CdseAuth
 from sar_toolbox.s1grd.annotation import measurement_polarization, sidecar_paths
-from sar_toolbox.s1grd.settings import GrdSettings
+from sar_toolbox.s1grd.config import S1_GRD_GRANULE_CSV_PATH, S1_GRD_SAFE_PATH
 
 POLARIZATIONS = ["VV", "VH", "HH", "HV"]
 
 
-def read_df(settings: GrdSettings, granule_csv: str) -> pl.DataFrame:
+def read_df(granule_csv: str) -> pl.DataFrame:
     # Use path as given, look in the granule folder otherwise
     granule_path = Path(granule_csv)
     if not granule_path.exists():
-        granule_path = settings.granule_csv_path / granule_path
+        granule_path = S1_GRD_GRANULE_CSV_PATH / granule_path
     return pl.read_csv(granule_path)
 
 
-def product_dir(settings: GrdSettings, product_name: str) -> Path:
-    return settings.safe_path / product_name
+def product_dir(product_name: str) -> Path:
+    return S1_GRD_SAFE_PATH / product_name
 
 
 def measurement_files(client, row: dict) -> dict[str, str]:
@@ -71,25 +70,25 @@ def measurement_url(row: dict, measurement_name: str) -> str:
 
 
 def download_sidecars(
-    client, auth: CdseAuth, settings: GrdSettings, row: dict, measurement_name: str
+    client, auth: CdseAuth, row: dict, measurement_name: str
 ) -> dict[str, Path]:
     """
     Download a measurement file's annotation, calibration and noise XMLs (~3.5 MB in all), plus the product's
     manifest.safe (which records the processor version), skipping those already on disk.
     """
     name, product_id = row["Granule Name"], row["Product Id"]
-    paths = sidecar_paths(product_dir(settings, name), measurement_name)
+    paths = sidecar_paths(product_dir(name), measurement_name)
     for path in paths.values():
         cdse.download_node(
             client,
             auth,
             product_id,
             name,
-            list(path.relative_to(product_dir(settings, name)).parts),
-            settings.safe_path,
+            list(path.relative_to(product_dir(name)).parts),
+            S1_GRD_SAFE_PATH,
         )
     cdse.download_node(
-        client, auth, product_id, name, ["manifest.safe"], settings.safe_path
+        client, auth, product_id, name, ["manifest.safe"], S1_GRD_SAFE_PATH
     )
     return paths
 
@@ -97,7 +96,6 @@ def download_sidecars(
 def download_scene(
     client,
     auth: CdseAuth,
-    settings: GrdSettings,
     row: dict,
     polarizations: list[str] | None = None,
 ) -> list[Path]:
@@ -112,8 +110,8 @@ def download_scene(
     for pol, file in pick_polarizations(
         measurement_files(client, row), polarizations
     ).items():
-        download_sidecars(client, auth, settings, row, file)
-        measurement = product_dir(settings, name) / "measurement" / file
+        download_sidecars(client, auth, row, file)
+        measurement = product_dir(name) / "measurement" / file
         if measurement.exists():
             print(f"    Skipping {file} (already exists)")
         else:
@@ -124,14 +122,13 @@ def download_scene(
                 row["Product Id"],
                 name,
                 ["measurement", file],
-                settings.safe_path,
+                S1_GRD_SAFE_PATH,
             )
         paths.append(measurement)
     return paths
 
 
 def download_scenes(
-    settings: GrdSettings,
     granules: pl.DataFrame,
     polarizations: list[str] | None = None,
 ) -> list[Path]:
@@ -145,7 +142,7 @@ def download_scenes(
         for i, row in enumerate(scenes.iter_rows(named=True), start=1):
             print(f"Downloading {i}/{scenes.height} {row['Granule Name']}")
             try:
-                paths += download_scene(client, auth, settings, row, polarizations)
+                paths += download_scene(client, auth, row, polarizations)
 
             # RequestError: connection, timeout, or other network failure from pyreqwest
             # RuntimeError: login failure, non-200 status, offline product or size mismatch
@@ -172,10 +169,10 @@ def add_polarization_argument(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def main(settings: GrdSettings) -> None:
+def main() -> None:
     parser = argparse.ArgumentParser(
-        description=f"Download {settings.label} scenes from CDSE (measurement GeoTIFFs and their XMLs) "
-        "based on the scenes listed in specified csv."
+        description="Download Sentinel-1 IW GRDH or EW GRDM scenes from CDSE (measurement GeoTIFFs and their XMLs) "
+        "based on the scenes listed in specified csv (from s1-grd-search, which sets the mode)."
     )
     parser.add_argument(
         "--granule-file",
@@ -183,7 +180,7 @@ def main(settings: GrdSettings) -> None:
         "--granule_file",
         dest="granule_file",
         required=True,
-        help=f"CSV listing the scenes to download; a bare filename is looked up in {settings.granule_csv_path}.",
+        help=f"CSV listing the scenes to download; a bare filename is looked up in {S1_GRD_GRANULE_CSV_PATH}.",
     )
     parser.add_argument(
         "--granule",
@@ -193,10 +190,10 @@ def main(settings: GrdSettings) -> None:
     add_polarization_argument(parser)
     args = parser.parse_args()
 
-    granules = read_df(settings, args.granule_file)
+    granules = read_df(args.granule_file)
     if args.granule:
         granules = granules.filter(pl.col("Granule Name").is_in(args.granule))
         missing = set(args.granule) - set(granules["Granule Name"])
         if missing:
             print(f"Not in CSV: {', '.join(sorted(missing))}")
-    download_scenes(settings, granules, args.polarization)
+    download_scenes(granules, args.polarization)
