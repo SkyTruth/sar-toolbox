@@ -7,6 +7,8 @@ It also supports ALOS-2 PALSAR-2 ScanSAR L2.2 imagery from JAXA's public S3 buck
 
 It also supports Sentinel-1 Wave mode (WV) vignettes over the open ocean from the Copernicus Data Space Ecosystem; see Sentinel-1 Wave Mode (WV) Data Access below.
 
+It also supports Sentinel-1 Interferometric Wide swath (IW) and Extra Wide swath (EW) GRD scenes from the same archive, calibrated and noise-removed; see Sentinel-1 IW and EW GRD Data Access below.
+
 In time, it will hopefully explore access to other less-utilized NASA data products, such as ICESat-2. 
 
 Where possible it prioritizes the use of Rust-based libraries (e.g. polars, pyreqwest, ruff).
@@ -30,7 +32,7 @@ uv sync --locked
 ```bash
 uv run sar-setup
 ```
-This creates `.env` (from `.env.default`), an empty `sar_toolbox/utils/aois.py`, `archive/`, and the `data/nisar_*`, `data/alos2_*` and `data/s1wv_*` folders.
+This creates `.env` (from `.env.default`), an empty `sar_toolbox/utils/aois.py`, `archive/`, and the `data/nisar_*`, `data/alos2_*`, `data/s1wv_*` and `data/s1_grd_*` folders.
 
 
 Optional: Start Jupyter with the same environment:
@@ -72,14 +74,14 @@ An editable install from a clone behaves exactly like working in the repo: it us
 
 ## Set up (installed from GitHub)
 
-1. **Choose a data folder.** Every download, search CSV and GeoTIFF goes here, in one subfolder per sensor and step (`nisar_geotiffs/`, `s1wv_safe_files/`, ...). Pick a folder only sar-toolbox writes to: the `*-access` commands delete each downloaded source scene from their download subfolder once it's converted (unless you pass `--keep-h5` / `--keep-tif` / `--keep-slc`). sar-toolbox never picks a folder by itself. Until one is chosen, every command stops and asks for it.
+1. **Choose a data folder.** Every download, search CSV and GeoTIFF goes here, in one subfolder per sensor and step (`nisar_geotiffs/`, `s1wv_safe_files/`, ...). Pick a folder only sar-toolbox writes to: the `*-access` commands delete each downloaded source scene from their download subfolder once it's converted (unless you pass `--keep-h5` / `--keep-tif` / `--keep-slc` / `--keep-tiff`). sar-toolbox never picks a folder by itself. Until one is chosen, every command stops and asks for it.
 
    Set it, and your logins, in a `.env` file in the folder you run commands from:
 
    ```bash
    SAR_TOOLBOX_DATA_DIR=~/sar-toolbox-data
    EARTHDATA_TOKEN=...   # NISAR; see Set up Earthdata Credentials below
-   CDSE_USERNAME=...     # Sentinel-1 WV downloads; see Set up CDSE Credentials below
+   CDSE_USERNAME=...     # Sentinel-1 downloads; see Set up CDSE Credentials below
    CDSE_PASSWORD=...
    ```
 
@@ -104,6 +106,9 @@ An editable install from a clone behaves exactly like working in the repo: it us
 | NISAR | `nisar-search` | `nisar-download` | `nisar-convert` | `nisar-access` |
 | ALOS-2 PALSAR-2 | `alos2-search` | `alos2-download` | `alos2-convert` | `alos2-access` |
 | Sentinel-1 WV | `s1wv-search` | `s1wv-download` | `s1wv-convert` | `s1wv-access` |
+| Sentinel-1 IW GRDH / EW GRDM | `s1-grd-search` | `s1-grd-download` | `s1-grd-convert` | `s1-grd-access` |
+
+`s1-grd-search` and `s1-grd-access` take `--mode iw` or `--mode ew`; `s1-grd-download` and `s1-grd-convert` get the mode from the CSV or file name.
 
 Plus `sar-cfar` (vessel and platform detection on any converted GeoTIFF; see [Target Detection (CFAR)](#target-detection-cfar)), `sar-setup` and `sar-aoi`. Add `--help` to any of them for its options, e.g.:
 
@@ -121,12 +126,14 @@ Everything the commands do can be done from Python, which is handier for picking
 
 Each sensor has its own package, with the same modules:
 
-| Module | NISAR (`sar_toolbox.nisar`) | ALOS-2 (`sar_toolbox.alos2`) | Sentinel-1 WV (`sar_toolbox.s1wv`) |
-|---|---|---|---|
-| `search` | `search_scenes` | `search_scenes` | `search_vignettes` |
-| `download` | `download_scenes` | `download_scenes` | `download_vignettes` |
-| `convert` | `convert_scene_to_geotiff` | `convert_scene_to_geotiff` | `convert_vignette_to_geotiff` |
-| `config` | data subfolders, product layouts, limits | data subfolders, calibration, speckle ENL | data subfolders, calibration, speckle ENL |
+| Module | NISAR (`sar_toolbox.nisar`) | ALOS-2 (`sar_toolbox.alos2`) | Sentinel-1 WV (`sar_toolbox.s1wv`) | Sentinel-1 IW/EW GRD (`sar_toolbox.s1grd`) |
+|---|---|---|---|---|
+| `search` | `search_scenes` | `search_scenes` | `search_vignettes` | `search_scenes` (`mode="iw"` or `"ew"`) |
+| `download` | `download_scenes` | `download_scenes` | `download_vignettes` | `download_scenes` |
+| `convert` | `convert_scene_to_geotiff` | `convert_scene_to_geotiff` | `convert_vignette_to_geotiff` | `convert_scene_to_geotiff` |
+| `config` | data subfolders, product layouts, limits | data subfolders, calibration, speckle ENL | data subfolders, calibration, speckle ENL | data subfolders, calibration, per-mode product type, pixel size, speckle ENL and remote-read limit |
+
+Sentinel-1 IW GRDH and EW GRDM share one package, `sar_toolbox.s1grd`, with the same modules and function names as ALOS-2 (`search_scenes`, `download_scenes`, `convert_scene_to_geotiff`).
 
 Other useful pieces:
 - `sar_toolbox.utils.variables.SEARCH_AOIS`: the AOIs (test AOIs plus your `aois.py`), each with a `"bbox"` string
@@ -170,9 +177,8 @@ print(dual_pol.select("Granule Name", "Acquisition Date", "Beam Mode"))
 crop = [float(v) for v in bbox.split(",")]
 latest = dual_pol.row(-1, named=True)
 hh = convert_scene_to_geotiff(latest["URL"], bbox=crop, aoi_name=aoi)  # linear gamma0
-hv = convert_scene_to_geotiff(
-    latest["HV URL"], bbox=crop, aoi_name=aoi, db=True
-)  # gamma0 in dB
+# gamma0 in dB
+hv = convert_scene_to_geotiff(latest["HV URL"], bbox=crop, aoi_name=aoi, db=True)
 ```
 
 To download whole scenes instead, use `download_scenes(dual_pol)` (add `mask=True` for the layover/shadow masks). Then pass each file name to `convert_scene_to_geotiff`, which looks it up in the data folder.
@@ -222,13 +228,39 @@ aoi = "s1wv-timor-sea-test-area"
 vignettes = search_vignettes(
     SEARCH_AOIS[aoi]["bbox"], "2025-02-01", "2025-02-28", location=aoi
 )
-online = vignettes.filter(
-    pl.col("Online")
-)  # offline products can't be downloaded until CDSE restores them
+# Offline products can't be downloaded until CDSE restores them
+online = vignettes.filter(pl.col("Online"))
 
 measurement_files = download_vignettes(online)  # paths of the downloaded vignettes
 geotiffs = [convert_vignette_to_geotiff(f) for f in measurement_files]
 ```
+
+## Sentinel-1 IW and EW GRD: search, download, convert
+
+Same login as WV. Each polarization is its own measurement file (~430–590 MB for IW), downloaded with its XMLs. For EW, search with `mode="ew"`; the other steps get the mode from the product names.
+
+```python
+import polars as pl
+
+from sar_toolbox.s1grd.convert import convert_scene_to_geotiff
+from sar_toolbox.s1grd.download import download_scenes
+from sar_toolbox.s1grd.search import search_scenes
+from sar_toolbox.utils.variables import SEARCH_AOIS
+
+aoi = "leaky-infrastructure-70111"
+bbox = SEARCH_AOIS[aoi]["bbox"]
+scenes = search_scenes(bbox, "2026-10-01", "2026-10-12", mode="iw", location=aoi)
+online = scenes.filter(pl.col("Online"))
+
+measurement_files = download_scenes(online.head(1), polarizations=["VH"])
+crop = [float(v) for v in bbox.split(",")]
+# Noise-removed sigma0; or quantity="gamma0" or "dn", db=True, speckle=SpeckleFilter("lee", 5)
+geotiffs = [
+    convert_scene_to_geotiff(f, bbox=crop, aoi_name=aoi) for f in measurement_files
+]
+```
+
+`s1-grd-access --crop` reads small crops remotely instead of downloading whole files. From Python, `convert_scene_to_geotiff` does the same when given a measurement file's CDSE URL; see `process_scene` in `sar_toolbox/s1grd/access.py`.
 
 ## Working with the results
 
@@ -267,10 +299,11 @@ targets = json.loads(geojson.read_text())["features"]
 
 # Repository Structure
 
-- `sar_toolbox/nisar/`, `sar_toolbox/alos2/`, `sar_toolbox/s1wv/`: one package per sensor, each with `search`, `download`, `convert` (to GeoTIFF) and `access` (all three steps in one command) modules, plus `config.py` for its settings (data folders, calibration, limits), run as modules (see NISAR Data Access, PALSAR-2 Data Access and Sentinel-1 Wave Mode (WV) Data Access)
+- `sar_toolbox/nisar/`, `sar_toolbox/alos2/`, `sar_toolbox/s1wv/`, `sar_toolbox/s1grd/`: one package per sensor, each with `search`, `download`, `convert` (to GeoTIFF), and `access` (all three steps in one command) modules, plus `config.py` for its settings (data folders, calibration, limits), run as modules (see NISAR Data Access, PALSAR-2 Data Access, Sentinel-1 Wave Mode (WV) Data Access and Sentinel-1 IW and EW GRD Data Access)
+- `sar_toolbox/s1grd/`: Sentinel-1 IW and EW GRD share this package; its `config.py` holds what differs between the modes (product type, pixel size, speckle ENL, remote-read limit), picked with `--mode iw` or `--mode ew`, and `annotation.py` reads the products' annotation, calibration and noise XMLs
 - `sar_toolbox/providers/`: clients for the archives the data comes from, shared by any sensor they host
   - `asf.py`: Alaska Satellite Facility search API (used by `nisar.search`)
-  - `cdse.py`: Copernicus Data Space Ecosystem login, catalogue search and file downloads (used by `s1wv`)
+  - `cdse.py`: Copernicus Data Space Ecosystem login, catalogue search and file downloads (used by `s1wv` and `s1grd`)
 - `sar_toolbox/processing/`: image processing usable with any sensor's data (numpy arrays in, numpy arrays out)
   - `speckle.py`: Lee, Kuan and refined Lee speckle filters, used by every converter's `--lee` / `--kuan` / `--refined-lee`; works on linear intensity, ignores NaN (no data), and filters large scenes block by block with no seams. The two smooth uniform areas alike and differ at edges and bright targets: Lee keeps strong targets as they are, while Kuan still pulls them part way towards the local mean (halfway for single-look data, less as the ENL rises), so it smooths more around ships and edges. Refined Lee (Lee 1981, after the Earth Engine version) is Lee on the half of a 7×7 window on each pixel's side of the nearest edge, which keeps coastlines and slick edges sharper at the same smoothing and keeps strong targets like Lee (SNAP, PolSARpro and Earth Engine's Refined Lee use Kuan's weighting instead, which dims point targets). `estimate_enl` measures an image's ENL
   - `cfar.py`: Global Fishing Watch's CFAR vessel and platform detector, ported from Earth Engine to numpy (`sar-cfar`; see [Target Detection (CFAR)](#target-detection-cfar))
@@ -290,6 +323,9 @@ targets = json.loads(geojson.read_text())["features"]
   - `s1wv_geotiffs/`: converted Sentinel-1 WV GeoTIFFs (GRD-like DN)
   - `s1wv_granule_files/`: vignette CSVs from CDSE searches
   - `s1wv_safe_files/`: downloaded WV vignettes (measurement `.tiff` + XMLs), one folder per product
+  - `s1_grd_geotiffs/`: converted Sentinel-1 IW and EW GRD GeoTIFFs (sigma0, gamma0 or DN)
+  - `s1_grd_granule_files/`: scene CSVs from CDSE searches, named for the product type (`IW_GRDH` or `EW_GRDM`)
+  - `s1_grd_safe_files/`: downloaded IW and EW GRD files (measurement `.tiff` + XMLs), one folder per product
 - `notebooks/`: Jupyter notebooks (outputs should be stripped before committing)
 - `archive/`: old snippets, miscellaneous code used only in local, throw-away tests (git-ignored)
 
@@ -548,6 +584,89 @@ Vignettes whose GeoTIFF already exists are skipped without downloading. Vignette
     - `--crs EPSG:CODE`: reproject the output (defaults to the vignette's UTM zone)
     - `--inspect`: print the vignette's annotation summary (swath, polarization, incidence, spacing) instead of converting
 
+# Sentinel-1 IW and EW GRD Data Access
+Sentinel-1's two wide-swath modes, as Ground Range Detected (GRD) scenes from the Copernicus Data Space Ecosystem (CDSE):
+- **Interferometric Wide swath (IW)**, `IW_GRDH`: a ~250 km swath at 10 m pixels (~20 × 22 m resolution). It's Sentinel-1's main mode over land and most coastal seas, and what Earth Engine, Cerulean and Global Fishing Watch use.
+- **Extra Wide swath (EW)**, `EW_GRDM`: a ~400 km swath at 40 m pixels (~93 × 87 m resolution), mostly over polar seas and sea ice, where it's usually HH + HV.
+
+Both are read from CDSE's Cloud-Optimized GeoTIFF copy of the archive (`IW_GRDH_1S-COG`, `EW_GRDM_1S-COG`), which can be read in parts over HTTP, so crops don't need whole files. Searches use the same AOIs as NISAR (see Define AOIs above). Logging in works as for WV (see [Set up CDSE Credentials](#set-up-cdse-credentials)). All commands below must be run from the repository root.
+
+Any product or figure using this data must credit Copernicus (see: `S1_ATTRIBUTION` in `sar_toolbox/s1grd/config.py`).
+
+## Processing
+Each polarization (VV + VH or HH + HV) is its own measurement file and becomes its own GeoTIFF. `s1-grd-convert` writes noise-removed sigma0 by default. It works in radar geometry, in blocks of rows, so whole scenes don't need to fit in memory:
+
+1. **Calibrate** to sigma0 with the product's calibration tables: σ⁰ = DN² / A_σ². With `--gamma0`, γ⁰ = DN² / A_γ² instead: σ⁰ / cos(incidence angle), on the ellipsoid, with no terrain flattening.
+2. **Speckle filter** (optional, `--lee [WINDOW]`, `--kuan [WINDOW]` or `--refined-lee`). It runs at this point, before noise removal, because speckle is purely multiplicative only while the noise is still in. It uses the measured speckle level over open sea: an ENL of 5.1 for IW (`S1IW_GRD_SPECKLE_ENL`) and 12 for EW (`S1EW_GRD_SPECKLE_ENL`), in `sar_toolbox/s1grd/config.py`.
+3. **Remove thermal noise**: subtract the calibrated noise, noise / A². The noise comes from the range noise vectors times the azimuth noise vectors, which removes the subswath scalloping in EW and IW cross-pol. Products from before 2018 (IPF < 2.9) have range vectors only. Where the noise exceeds the signal, values are raised to `MIN_BACKSCATTER` (10⁻⁵, i.e. −50 dB), so they stay valid, very dark pixels.
+4. **Geocode** onto a north-up grid, with a thin-plate spline through the annotation's tie points and bilinear resampling. The grid is the UTM zone of the scene's centre (or of the AOI's, with `--crop`), at the product's own pixel size: 10 m for IW, 40 m for EW. It is aligned to multiples of the pixel size, so scenes and crops from different dates line up pixel for pixel. There is no terrain correction: sea level is exact, but ground at height h shifts by about h / tan(incidence angle) (~140 m for 100 m of height at 35°). On a test crop over Cantarell, platforms that CFAR found in IW VH and VV were a median 21–25 m from NISAR's detections of the same platforms.
+
+**Cross-pol over calm sea is below the noise floor.** In test IW scenes, VH over open sea was −36 to −40 dB, 8–9 dB under the noise. After noise removal, about half of those pixels sit at the −50 dB floor and the rest is mostly leftover noise. Co-pol (VV, HH) is well above the noise. Ships, platforms and other bright targets stand out in both.
+
+**`--dn`** writes the product's own digital numbers instead: uint16 with 0 as nodata, uncalibrated and with the thermal noise left in. That is what [Cerulean](https://github.com/SkyTruth/cerulean-cloud)'s model reads from GRD. The speckle filter still works on it (`s1wv-convert` makes WV vignettes match this). β⁰ = DN² / A², with A constant across a scene but different for each satellite. In 2026 IW products A is 449.6 on S1C and 507.6 on S1D, so the same backscatter is ~1 dB brighter in S1D DN. The GeoTIFF's `UNITS` tag records the scene's A.
+
+Output files are named `<product>_<POL>_<sigma0|gamma0|dn>[_lee5][_dB][_epsg<CODE>][_<aoi>].tif`, e.g. `S1D_IW_GRDH_1SDV_20261004T120020_…_COG_VH_sigma0_dB.tif`. Each GeoTIFF's tags record the scene, mission, mode, polarization, pass, start time, mid-swath incidence angle, the processor (IPF) version, units, calibration and speckle filter.
+
+A whole IW scene is about 28,000 × 24,000 pixels: 2.2 GB as float32 sigma0. In testing it converted in ~40 s, using ~2 GB of memory; an EW scene (12,000 × 12,500) took ~8 s. Compression and warping use all CPU cores.
+
+## Search, download, and convert IW or EW data
+
+```bash
+uv run s1-grd-access --mode iw --aoi AOI_NAME --sd YYYY-MM-DD --ed YYYY-MM-DD --crop
+uv run s1-grd-access --mode ew --aoi AOI_NAME --sd YYYY-MM-DD --ed YYYY-MM-DD --crop
+```
+Writes noise-removed sigma0 (see Processing above). Flags:
+- `--mode iw` or `--mode ew` (required): IW GRDH or EW GRDM
+- `--polarization POL [POL ...]`: `VV`, `VH`, `HH` and/or `HV`, one GeoTIFF per polarization (defaults to every polarization in the scene; ones a scene doesn't have are skipped)
+    - Can also be declared as `--pol`
+- `--gamma0`: write gamma0 instead of sigma0 (adds `_gamma0` in place of `_sigma0`)
+- `--dn`: write the product's own DN, uncalibrated and with noise left in, as Cerulean reads it (adds `_dn`)
+- `--db`: write sigma0 or gamma0 in dB (not with `--dn`)
+- `--lee [WINDOW]`, `--kuan [WINDOW]` or `--refined-lee`: apply a Lee, Kuan or refined Lee speckle filter. Lee and Kuan take an optional odd window size (default 5, i.e. 5×5); refined Lee uses 7×7 windows aligned with edges. Adds `_lee<WINDOW>`, `_kuan<WINDOW>` or `_refined-lee7` to the file name. See `sar_toolbox/processing/speckle.py`.
+- `--crop`: crops the output GeoTIFF to the AOI bbox (defaults to keeping the full scene)
+- `--crs EPSG:CODE`: reprojects the output GeoTIFF, e.g. `EPSG:4326` or `EPSG:3857` (defaults to the UTM zone of the scene's centre, or of the AOI's with `--crop`). The code is added to the file name, e.g. `_epsg4326`.
+- `--keep-tiff`: by default each downloaded measurement `.tiff` is deleted after converting. The small XMLs are always kept.
+- `--out-dir`: a user defined path to an output directory, if not defined geotiffs will be written to `data/s1_grd_geotiffs/`
+- `--overwrite`: reconvert even if the GeoTIFF already exists (e.g. after changing an AOI's bbox or `buffer_km`)
+- `--workers N`: scenes processed in parallel (default and maximum 4, CDSE's per-user limit on concurrent downloads)
+
+How the data is fetched: each polarization's measurement file is ~430–590 MB for IW and ~110–170 MB for EW. With `--crop`, only the tiles covering the AOI are read over HTTP, as long as the crop is at most `S1IW_GRD_REMOTE_MAX_PIXELS` (100 Mpx, a 100 km box at 10 m) or `S1EW_GRD_REMOTE_MAX_PIXELS` (25 Mpx, a 200 km box at 40 m) per file. In testing, a 40 km AOI took ~10 s per IW scene for VV + VH (four scenes in 34 s with 4 workers). Downloading a whole IW file took 27–130 s; CDSE ran at 2.5–19 MB/s. Uncropped scenes, and crops above the limit, download whole files to `data/s1_grd_safe_files/<product>/`. Each polarization's annotation, calibration and noise XMLs (~3.5 MB) and the product's `manifest.safe` are always downloaded there and kept. If a measurement `.tiff` is already there (e.g. from `--keep-tiff`), it is used instead of reading remotely, and deleted afterwards unless `--keep-tiff` is given.
+
+Things to know:
+- A pass is cut into products ("slices") of ~25–30 s for IW (~170 km along track) and ~1 min for EW. An AOI across the boundary between two slices is in both products, so it gets two crops, each covering part of it, sometimes only a sliver. They aren't mosaicked.
+- When CDSE has reprocessed a product, the search keeps only the most recently published copy.
+- Scenes whose GeoTIFFs already exist are skipped without downloading. Offline products are listed by the search and skipped.
+
+### Step-by-step runs
+Only the search takes `--mode`. Its CSV is named for the product type (`S1_IW_GRDH_1S-COG_…` or `S1_EW_GRDM_1S-COG_…`), and download and convert go by the product names.
+
+1. Search the CDSE catalogue. Writes a CSV file, one row per product intersecting the AOI, to `data/s1_grd_granule_files/`.
+    ```bash
+    uv run s1-grd-search --mode iw --aoi AOI_NAME --sd YYYY-MM-DD --ed YYYY-MM-DD
+    ```
+    OR use an ad-hoc bbox, with an optional `--location` label in the filename:
+    ```bash
+    uv run s1-grd-search --mode iw --bbox 'MIN_LON,MIN_LAT,MAX_LON,MAX_LAT' --location LABEL --sd YYYY-MM-DD --ed YYYY-MM-DD
+    ```
+2. Download the scenes to `data/s1_grd_safe_files/<product>/`, laid out like the product's `.SAFE`: each polarization's measurement `.tiff` plus its XMLs, and `manifest.safe`. Files already on disk are skipped.
+    ```bash
+    uv run s1-grd-download --granule-file GRANULE_LIST.csv
+    ```
+    `--granule-file` is required; a bare filename is looked up in `data/s1_grd_granule_files/`. `--granule NAME [NAME ...]` downloads only those products in the CSV. `--polarization` (can also be declared as `--pol`) picks polarizations (defaults to all of each scene's).
+3. Convert the measurement files to GeoTIFFs in `data/s1_grd_geotiffs/`. A bare filename is looked up in `data/s1_grd_safe_files/*/measurement/`. The mode, and with it the pixel size and speckle ENL, comes from the file name.
+    ```bash
+    uv run s1-grd-convert --tiff s1d-iw-grd-vh-...-002-cog.tiff [...]
+    ```
+    Flags:
+    - `--gamma0` or `--dn`, and `--db`, as above
+    - `--lee [WINDOW]`, `--kuan [WINDOW]` or `--refined-lee`: speckle filter, as above
+    - `--bbox MIN_LON MIN_LAT MAX_LON MAX_LAT --aoi-name NAME`: crop, required with bbox
+    - `--remove-tiff`
+    - `--out-dir`
+    - `--overwrite`
+    - `--crs EPSG:CODE`: reproject the output (defaults to the UTM zone of the scene's centre, or the crop's)
+    - `--inspect`: print the measurement file's annotation summary (mission, mode, polarization, size, incidence) instead of converting
+
 # Target Detection (CFAR)
 
 `sar-cfar` finds vessels and offshore infrastructure in converted GeoTIFFs from any sensor here, with the constant false alarm rate (CFAR) detector [Global Fishing Watch](https://globalfishingwatch.org/) used to map industrial activity at sea from Sentinel-1 ([Paolo et al. 2024, *Nature*](https://doi.org/10.1038/s41586-023-06825-8); [code](https://github.com/GlobalFishingWatch/paper-industrial-activity/tree/main/detector)). GFW's version runs on Google Earth Engine; this is a numpy port of its `Detector.detect`, with GFW's vessel settings as the defaults:
@@ -567,10 +686,10 @@ uv run sar-cfar --scene ... --threshold 21 --window-inner-m 140 --window-outer-m
 uv run sar-cfar --scene ... --min-db 0
 ```
 
-Each GeoTIFF gets a `<name>_cfar.geojson` next to it (or in `--out-dir`): one point per target, brightest-scoring first, with `n_pixels` and `area_m2` (its candidate pixels), `peak_db`, `background_db` (the ring mean at the peak), `contrast_db`, and `score` (the most standard deviations any of its candidate pixels stands above its own background, comparable to `--threshold`; it can come from a different pixel than `peak_db`). A `cfar` member records the source and settings. Inputs may be linear, dB or S1 WV DN, on the scene's own projected grid (not reprojected with `--crs`).
+Each GeoTIFF gets a `<name>_cfar.geojson` next to it (or in `--out-dir`): one point per target, brightest-scoring first, with `n_pixels` and `area_m2` (its candidate pixels), `peak_db`, `background_db` (the ring mean at the peak), `contrast_db`, and `score` (the most standard deviations any of its candidate pixels stands above its own background, comparable to `--threshold`; it can come from a different pixel than `peak_db`). A `cfar` member records the source and settings. Inputs may be linear, dB or Sentinel-1 DN, on the scene's own projected grid (not reprojected with `--crs`).
 
 Things to know:
-- GFW tuned the threshold on Sentinel-1 IW VH at 20m. Other sensors, polarizations and resolutions have different sea clutter, so treat 22 as a starting point. Use cross-pol where there is one (NISAR `HVHV`, PALSAR-2 `HV`): the sea clutter is darker there, and targets stand out more.
+- GFW tuned the threshold on Sentinel-1 IW VH at 20m: noise-removed sigma0 from Earth Engine (the closest match here is an unfiltered `s1-grd-access --mode iw` VH GeoTIFF, which `sar-cfar` averages from 10m to 20m). Other sensors, polarizations and resolutions have different sea clutter, so treat 22 as a starting point. Use cross-pol where there is one (NISAR `HVHV`, PALSAR-2 `HV`, Sentinel-1 `VH` or `HV`): the sea clutter is darker there, and targets stand out more.
 - `--min-db DB` (off by default, not in GFW's method) lets only pixels at least that bright be candidates, e.g. `--min-db 0` for σ⁰ ≥ 0 dB. Over very dark sea, the ring's standard deviation is so small that faint bumps pass the test, and this keeps them out. It's compared in the GeoTIFF's own backscatter (γ⁰ for ALOS-2 and NISAR GCOV), after averaging to 20m, and it can't be used on DN GeoTIFFs. The right value depends on the sensor and polarization. 
 - Speckle filtering before detection changes the clutter statistics the threshold was tuned for, the filter smooths uniform sea, so the background's standard deviation shrinks and 22 standard deviations becomes a much smaller jump in brightness. Expect extra detections where nothing is visible. Run `sar-cfar` on unfiltered GeoTIFFs unless you re-tune the threshold against known targets; it warns when a GeoTIFF is filtered and records the filter in the output's `cfar` member. Filtering is opt-in and adds `_lee5`, `_kuan5` or `_refined-lee7` to the file name, so you can convert a scene twice: with a filter for viewing and without one for detection.
 - Differences from GFW's Earth Engine version: ring statistics count only valid pixels (exact near no data, where GFW's fixed-area combination of two moving means isn't); no incidence-angle normalization (it doesn't change the test within a window); averaging to 20m is on linear intensity rather than dB; no Sentinel-1 border-noise footprint (the edge buffer stands in for it); land comes from a vector file instead of GFW's ocean raster. See `sar_toolbox/processing/cfar.py`.
