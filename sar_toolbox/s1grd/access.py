@@ -233,6 +233,10 @@ def main() -> None:
     # Log in once here (fails fast on bad credentials) and hand the tokens to the workers
     tokens = CdseAuth().state()
 
+    # TODO: this parallel runner (process pool, progress bar, captured worker output, failure summary) is 
+    # duplicated in several of the access.py files; move this (and other duplications) to a shared helper 
+    # (e.g. utils/runner.py)
+
     # Scenes run in parallel worker processes; each prints when it finishes,
     # above a progress bar of scenes done (bar.write keeps the bar at the bottom)
     tifs: list[Path] = []
