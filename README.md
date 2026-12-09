@@ -126,14 +126,14 @@ Everything the commands do can be done from Python, which is handier for picking
 
 Each sensor has its own package, with the same modules:
 
-| Module | NISAR (`sar_toolbox.nisar`) | ALOS-2 (`sar_toolbox.alos2`) | Sentinel-1 WV (`sar_toolbox.s1wv`) |
-|---|---|---|---|
-| `search` | `search_scenes` | `search_scenes` | `search_vignettes` |
-| `download` | `download_scenes` | `download_scenes` | `download_vignettes` |
-| `convert` | `convert_scene_to_geotiff` | `convert_scene_to_geotiff` | `convert_vignette_to_geotiff` |
-| `config` | data subfolders, product layouts, limits | data subfolders, calibration, speckle ENL | data subfolders, calibration, speckle ENL |
+| Module | NISAR (`sar_toolbox.nisar`) | ALOS-2 (`sar_toolbox.alos2`) | Sentinel-1 WV (`sar_toolbox.s1wv`) | Sentinel-1 IW/EW GRD (`sar_toolbox.s1grd`) |
+|---|---|---|---|---|
+| `search` | `search_scenes` | `search_scenes` | `search_vignettes` | `search_scenes` (`mode="iw"` or `"ew"`) |
+| `download` | `download_scenes` | `download_scenes` | `download_vignettes` | `download_scenes` |
+| `convert` | `convert_scene_to_geotiff` | `convert_scene_to_geotiff` | `convert_vignette_to_geotiff` | `convert_scene_to_geotiff` |
+| `config` | data subfolders, product layouts, limits | data subfolders, calibration, speckle ENL | data subfolders, calibration, speckle ENL | data subfolders, calibration, per-mode product type, pixel size, speckle ENL and remote-read limit |
 
-Sentinel-1 IW GRDH and EW GRDM share one package, `sar_toolbox.s1grd`, with the same modules and function names as ALOS-2 (`search_scenes`, `download_scenes`, `convert_scene_to_geotiff`). `search_scenes` takes `mode="iw"` or `mode="ew"`; downloading and converting get the mode from the product name. What differs between the modes (product type, pixel size, speckle ENL, remote-read limit) is in its `config`.
+Sentinel-1 IW GRDH and EW GRDM share one package, `sar_toolbox.s1grd`, with the same modules and function names as ALOS-2 (`search_scenes`, `download_scenes`, `convert_scene_to_geotiff`).
 
 Other useful pieces:
 - `sar_toolbox.utils.variables.SEARCH_AOIS`: the AOIs (test AOIs plus your `aois.py`), each with a `"bbox"` string
