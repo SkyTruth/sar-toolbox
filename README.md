@@ -694,5 +694,17 @@ Things to know:
 - Speckle filtering before detection changes the clutter statistics the threshold was tuned for, the filter smooths uniform sea, so the background's standard deviation shrinks and 22 standard deviations becomes a much smaller jump in brightness. Expect extra detections where nothing is visible. Run `sar-cfar` on unfiltered GeoTIFFs unless you re-tune the threshold against known targets; it warns when a GeoTIFF is filtered and records the filter in the output's `cfar` member. Filtering is opt-in and adds `_lee5`, `_kuan5` or `_refined-lee7` to the file name, so you can convert a scene twice: with a filter for viewing and without one for detection.
 - Differences from GFW's Earth Engine version: ring statistics count only valid pixels (exact near no data, where GFW's fixed-area combination of two moving means isn't); no incidence-angle normalization (it doesn't change the test within a window); averaging to 20m is on linear intensity rather than dB; no Sentinel-1 border-noise footprint (the edge buffer stands in for it); land comes from a vector file instead of GFW's ocean raster. See `sar_toolbox/processing/cfar.py`.
 
+# Improvement Wishlist
+- Make args tab complete
+- Add additional processing tools - GLCM
+- Add additional processing tools - angle correction
+- Add a frequency flag to the nisar-search to correctly label size if Freq B
+- Add scene bounds to SAR toolbox
+- Include ASF source option for NISAR and S1 IW/EW
+- land and ocean masking
+- optional mapping
+- Get all (multiple sensor) over a period
+- Simplify/reuse methods
+
 # License
 This work is licensed under the Apache License, Version 2.0. See LICENSE
