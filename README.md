@@ -441,7 +441,7 @@ Remote reads are many small sequential requests, so their time grows with the pi
     uv run nisar-search --processing-level PROCESSING_LEVEL --bbox 'MIN_LON,MIN_LAT,MAX_LON,MAX_LAT' --location LABEL --sd YYYY-MM-DD --ed YYYY-MM-DD
     ```
     `--frequency A|B` (or `--freq`) makes `Size (MB)` the size of just that frequency's layers (every polarization plus ancillary layers) instead of the whole `.h5`. The whole file's size moves to `File Size (MB)`, which is what `nisar-download` fetches. The CSV gets a `Frequency` column, `_freqA`/`_freqB` in its name, and a total for each is printed.
-    - The sizes are read from each file's metadata (a few small requests, ~5s per granule, mostly latency), 8 granules at a time (`--workers N`). 2Each granule's sizes are kept in `data/nisar_granule_files/nisar_frequency_sizes.csv`, so later searches (either frequency) only read new granules.
+    - The sizes are read from each file's metadata (a few small requests, ~5s per granule, mostly latency), 8 granules at a time (`--workers N`). Each granule's sizes are kept in `data/nisar_granule_files/nisar_frequency_sizes.csv`, so later searches (either frequency) only read new granules.
     - Applies to GSLC, GOFF, GCOV and GUNW, not SME2. GUNW has frequency A only, so its frequency B sizes are empty.
 2. Download the NISAR H5 scenes in `data/nisar_h5_scenes/`. Scenes already on disk are skipped.
     ```bash
@@ -710,7 +710,7 @@ Things to know:
 - Make args tab complete
 - Add additional processing tools - GLCM
 - Add additional processing tools - angle correction
-- Add a frequency flag to the nisar-search to correctly label size if Freq B
+- ~~Add a frequency flag to the nisar-search to correctly label size if Freq B~~
 - Add scene bounds to SAR toolbox
 - Include ASF source option for NISAR and S1 IW/EW
 - land and ocean masking
