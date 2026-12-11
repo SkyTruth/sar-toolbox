@@ -47,6 +47,9 @@ SCHEMA = {
     "URL": pl.String,
     "HV URL": pl.String,
     "MSK URL": pl.String,
+    "HH Size (MB)": pl.Float64,
+    "HV Size (MB)": pl.Float64,
+    "MSK Size (MB)": pl.Float64,
     "Footprint WKT": pl.String,
 }
 
@@ -86,9 +89,15 @@ def parse_scene_id(scene_id: str) -> dict | None:
     }
 
 
-def list_scene_ids(client, orbit_lo: int, orbit_hi: int) -> list[str]:
-    """List scene IDs between two orbit numbers (keys are sorted by orbit, so stop once past orbit_hi)."""
+def list_scene_ids(
+    client, orbit_lo: int, orbit_hi: int
+) -> tuple[list[str], dict[str, int]]:
+    """
+    Scene IDs between two orbit numbers, and the size in bytes of every file listed, by file name (keys are
+    sorted by orbit, so stop once past orbit_hi).
+    """
     scene_ids: list[str] = []
+    sizes: dict[str, int] = {}
     query = {
         "list-type": "2",
         "prefix": JAXA_L22_PREFIX,
@@ -100,17 +109,20 @@ def list_scene_ids(client, orbit_lo: int, orbit_hi: int) -> list[str]:
             raise RuntimeError(f"{resp.status} listing {JAXA_L22_PREFIX}")
         root = ET.fromstring(resp.bytes())
 
-        for key in root.iterfind("s3:Contents/s3:Key", S3_NS):
-            name = key.text.removeprefix(JAXA_L22_PREFIX)
+        for item in root.iterfind("s3:Contents", S3_NS):
+            name = item.findtext("s3:Key", namespaces=S3_NS).removeprefix(
+                JAXA_L22_PREFIX
+            )
             if int(name[5:10]) > orbit_hi:
-                return scene_ids
+                return scene_ids, sizes
+            sizes[name] = int(item.findtext("s3:Size", namespaces=S3_NS))
             # One .json (STAC item) per scene; the other six files share its stem
             if name.endswith(".json"):
                 scene_ids.append(name.removesuffix(".json"))
 
         token = root.find("s3:NextContinuationToken", S3_NS)
         if token is None:
-            return scene_ids
+            return scene_ids, sizes
         query["continuation-token"] = token.text
 
 
@@ -140,7 +152,7 @@ def search_scenes(
     start_date, end_date = date.fromisoformat(start), date.fromisoformat(end)
 
     with SyncClientBuilder().build() as client:
-        scene_ids = list_scene_ids(
+        scene_ids, sizes = list_scene_ids(
             client,
             orbit_for_date(start_date) - ALOS2_ORBIT_PAD,
             orbit_for_date(end_date) + ALOS2_ORBIT_PAD,
@@ -166,19 +178,28 @@ def search_scenes(
             )
 
     base = f"{JAXA_L22_BUCKET_URL}/{JAXA_L22_PREFIX}"
-    rows = [
-        scene
-        | {
-            "URL": f"{base}{scene['Granule Name']}_HH_SLP.tif",
-            "HV URL": f"{base}{scene['Granule Name']}_HV_SLP.tif"
-            if scene["Polarization"] == "HH+HV"
-            else None,
-            "MSK URL": f"{base}{scene['Granule Name']}_MSK.tif",
-            "Footprint WKT": footprint.wkt,
-        }
-        for scene, footprint in zip(candidates, footprints)
-        if footprint.intersects(aoi)
-    ]
+
+    def size_mb(file: str) -> float | None:
+        return round(sizes[file] / 1e6, 2) if file in sizes else None
+
+    rows = []
+    for scene, footprint in zip(candidates, footprints):
+        if not footprint.intersects(aoi):
+            continue
+        stem = scene["Granule Name"]
+        has_hv = scene["Polarization"] == "HH+HV"
+        rows.append(
+            scene
+            | {
+                "URL": f"{base}{stem}_HH_SLP.tif",
+                "HV URL": f"{base}{stem}_HV_SLP.tif" if has_hv else None,
+                "MSK URL": f"{base}{stem}_MSK.tif",
+                "HH Size (MB)": size_mb(f"{stem}_HH_SLP.tif"),
+                "HV Size (MB)": size_mb(f"{stem}_HV_SLP.tif") if has_hv else None,
+                "MSK Size (MB)": size_mb(f"{stem}_MSK.tif"),
+                "Footprint WKT": footprint.wkt,
+            }
+        )
     df = pl.DataFrame(rows, schema=SCHEMA).sort("Acquisition Date")
 
     location_part = f"_{location}" if location is not None else ""

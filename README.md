@@ -412,6 +412,12 @@ Flags:
 - `--out-dir`: a user defined path to an output directory, if not defined geotiffs will be written to `data/nisar_geotiffs/`
 - `--overwrite`: reconvert even if the GeoTIFF already exists (e.g. after changing an AOI's bbox or `buffer_km`)
 - `--workers N`: scenes processed in parallel (default 4, and recommend limiting to 4 or less). Speeds up remote reads near-linearly; whole-file downloads share bandwidth, so they gain little, and each needs ~6 GB of disk at once.
+- `--dry-run`: search and write the granule CSV as usual, then report what a run would do with the same flags. Will not download any data. For example:
+    ```
+    Dry run: nothing was downloaded or converted. A run would:
+      Download:        19 whole .h5 files, 44.5 GB
+      Already on disk: 1 .h5 files in data/nisar_h5_scenes (used instead)
+    ```
 
 How the data is fetched: each `.h5` is several GB, but `nisar-access` only needs one band from it. When that band is small, it is read directly from ASF over HTTP instead of downloading the whole file:
 
@@ -434,6 +440,9 @@ Remote reads are many small sequential requests, so their time grows with the pi
     ```bash
     uv run nisar-search --processing-level PROCESSING_LEVEL --bbox 'MIN_LON,MIN_LAT,MAX_LON,MAX_LAT' --location LABEL --sd YYYY-MM-DD --ed YYYY-MM-DD
     ```
+    `--frequency A|B` (or `--freq`) makes `Size (MB)` the size of just that frequency's layers (every polarization plus ancillary layers) instead of the whole `.h5`. The whole file's size moves to `File Size (MB)`, which is what `nisar-download` fetches. The CSV gets a `Frequency` column, `_freqA`/`_freqB` in its name, and a total for each is printed.
+    - The sizes are read from each file's metadata (a few small requests, ~5s per granule, mostly latency), 8 granules at a time (`--workers N`). Each granule's sizes are kept in `data/nisar_granule_files/nisar_frequency_sizes.csv`, so later searches (either frequency) only read new granules.
+    - Applies to GSLC, GOFF, GCOV and GUNW, not SME2. GUNW has frequency A only, so its frequency B sizes are empty.
 2. Download the NISAR H5 scenes in `data/nisar_h5_scenes/`. Scenes already on disk are skipped.
     ```bash
     uv run nisar-download --granule-file GRANULE_LIST.csv
@@ -487,6 +496,7 @@ Flags:
 - `--out-dir`: a user defined path to an output directory, if not defined geotiffs will be written to `data/alos2_geotiffs/`
 - `--overwrite`: reconvert even if the GeoTIFF already exists (e.g. after changing an AOI's bbox or `buffer_km`)
 - `--workers N`: scenes processed in parallel (default 4, and recommend limiting to 4 or less). Speeds up remote reads; whole-file downloads share bandwidth.
+- `--dry-run`: search and write the granule CSV as usual, then report what a run would do with the same flags. Will not download any data.
 
 How the data is fetched: JAXA's L2.2 files are Cloud-Optimized GeoTIFFs (~400 MB per polarization), so with `--crop` only the tiles covering the AOI are read over HTTP instead of downloading whole files, as long as the crop is ≤ 50 Mpx per file (~175 km box at 25 m; `ALOS2_REMOTE_MAX_PIXELS` in `sar_toolbox/alos2/config.py`). A 20 km AOI takes ~1.5 s per scene for HH + HV + mask, versus ~35 s to download the whole files (JAXA's bucket downloaded at ~24 MB/s in testing). The mask (~1 MB) is always downloaded whole. Uncropped scenes, and crops above the limit, download whole files. If a source `.tif` is already in `data/alos2_tif_scenes/` (e.g. from `--keep-tif`), it is used instead, and deleted afterwards unless `--keep-tif` is given.
 
@@ -554,6 +564,7 @@ Writes GRD-like DN (see Processing above). Flags:
 - `--out-dir`: a user defined path to an output directory, if not defined geotiffs will be written to `data/s1wv_geotiffs/`
 - `--overwrite`: reconvert even if the GeoTIFF already exists (downloads the measurement file again if it was deleted)
 - `--workers N`: vignettes processed in parallel (default and maximum 4, CDSE's per-user limit on concurrent downloads)
+- `--dry-run`: search and write the granule CSV as usual, then report what a run would do with the same flags. Will not download any data.
 
 Vignettes whose GeoTIFF already exists are skipped without downloading. Vignettes in offline (archived) products are listed by the search and skipped.
 
@@ -629,6 +640,7 @@ Writes noise-removed sigma0 (see Processing above). Flags:
 - `--out-dir`: a user defined path to an output directory, if not defined geotiffs will be written to `data/s1_grd_geotiffs/`
 - `--overwrite`: reconvert even if the GeoTIFF already exists (e.g. after changing an AOI's bbox or `buffer_km`)
 - `--workers N`: scenes processed in parallel (default and maximum 4, CDSE's per-user limit on concurrent downloads)
+- `--dry-run`: search and write the granule CSV as usual, then report what a run would do with the same flags. Will not download any data.
 
 How the data is fetched: each polarization's measurement file is ~430–590 MB for IW and ~110–170 MB for EW. With `--crop`, only the tiles covering the AOI are read over HTTP, as long as the crop is at most `S1IW_GRD_REMOTE_MAX_PIXELS` (100 Mpx, a 100 km box at 10 m) or `S1EW_GRD_REMOTE_MAX_PIXELS` (25 Mpx, a 200 km box at 40 m) per file. In testing, a 40 km AOI took ~10 s per IW scene for VV + VH (four scenes in 34 s with 4 workers). Downloading a whole IW file took 27–130 s; CDSE ran at 2.5–19 MB/s. Uncropped scenes, and crops above the limit, download whole files to `data/s1_grd_safe_files/<product>/`. Each polarization's annotation, calibration and noise XMLs (~3.5 MB) and the product's `manifest.safe` are always downloaded there and kept. If a measurement `.tiff` is already there (e.g. from `--keep-tiff`), it is used instead of reading remotely, and deleted afterwards unless `--keep-tiff` is given.
 
@@ -693,6 +705,18 @@ Things to know:
 - `--min-db DB` (off by default, not in GFW's method) lets only pixels at least that bright be candidates, e.g. `--min-db 0` for σ⁰ ≥ 0 dB. Over very dark sea, the ring's standard deviation is so small that faint bumps pass the test, and this keeps them out. It's compared in the GeoTIFF's own backscatter (γ⁰ for ALOS-2 and NISAR GCOV), after averaging to 20m, and it can't be used on DN GeoTIFFs. The right value depends on the sensor and polarization. 
 - Speckle filtering before detection changes the clutter statistics the threshold was tuned for, the filter smooths uniform sea, so the background's standard deviation shrinks and 22 standard deviations becomes a much smaller jump in brightness. Expect extra detections where nothing is visible. Run `sar-cfar` on unfiltered GeoTIFFs unless you re-tune the threshold against known targets; it warns when a GeoTIFF is filtered and records the filter in the output's `cfar` member. Filtering is opt-in and adds `_lee5`, `_kuan5` or `_refined-lee7` to the file name, so you can convert a scene twice: with a filter for viewing and without one for detection.
 - Differences from GFW's Earth Engine version: ring statistics count only valid pixels (exact near no data, where GFW's fixed-area combination of two moving means isn't); no incidence-angle normalization (it doesn't change the test within a window); averaging to 20m is on linear intensity rather than dB; no Sentinel-1 border-noise footprint (the edge buffer stands in for it); land comes from a vector file instead of GFW's ocean raster. See `sar_toolbox/processing/cfar.py`.
+
+# Improvement Wishlist
+- Make args tab complete
+- Add additional processing tools - GLCM
+- Add additional processing tools - angle correction
+- ~~Add a frequency flag to the nisar-search to correctly label size if Freq B~~
+- Add scene bounds to SAR toolbox
+- Include ASF source option for NISAR and S1 IW/EW
+- land and ocean masking
+- optional mapping
+- Get all (multiple sensor) over a period
+- Simplify/reuse methods
 
 # License
 This work is licensed under the Apache License, Version 2.0. See LICENSE

@@ -17,6 +17,7 @@ from tqdm import tqdm
 from sar_toolbox.processing.speckle import add_speckle_arguments
 from sar_toolbox.providers import cdse
 from sar_toolbox.providers.cdse import CDSE_MAX_DOWNLOADS, CdseAuth, cdse_client
+from sar_toolbox.s1grd.annotation import measurement_polarization
 from sar_toolbox.s1grd.config import (
     MODES,
     S1_GRD_GEOTIFF_PATH,
@@ -37,6 +38,7 @@ from sar_toolbox.s1grd.download import (
     product_dir,
 )
 from sar_toolbox.s1grd.search import add_mode_argument, search_scenes
+from sar_toolbox.utils.dry_run import add_dry_run_argument, download_text, print_dry_run
 from sar_toolbox.utils.geometry import crop_pixels, epsg_crs
 from sar_toolbox.utils.variables import SEARCH_AOIS, SPECKLE_WINDOW
 
@@ -123,6 +125,68 @@ def process_scene(
     return tifs, None, output.getvalue()
 
 
+def report_dry_run(
+    scenes: pl.DataFrame,
+    remote: bool,
+    crop_bbox: list[float] | None,
+    args: argparse.Namespace,
+) -> None:
+    """
+    What a run would do with each polarization of these online scenes (one search row each): skip it if its
+    GeoTIFF exists, use a measurement file already on disk, or read it remotely or download it. A file's size
+    is estimated as an equal share of the product's size (which also counts its small XMLs).
+    """
+    download, read_remotely, on_disk, converted, missing = [], 0, 0, 0, 0
+    for row in scenes.iter_rows(named=True):
+        name = row["Granule Name"]
+        scene_pols = row["Polarization"].split("&")
+        if args.polarization:
+            missing += sum(p not in scene_pols for p in args.polarization)
+        local_pols = {
+            measurement_polarization(p.name)
+            for p in (product_dir(name) / "measurement").glob("*.tiff")
+        }
+        for pol in scene_pols:
+            if args.polarization and pol not in args.polarization:
+                continue
+            out_path = output_path(
+                name,
+                pol,
+                args.quantity,
+                args.db,
+                args.speckle,
+                args.crs,
+                args.aoi if crop_bbox else None,
+                args.out_dir,
+            )
+            if out_path.exists() and not args.overwrite:
+                converted += 1
+            elif pol in local_pols:
+                on_disk += 1
+            elif remote:
+                read_remotely += 1
+            else:
+                download.append(row["Size MB"] / len(scene_pols))
+    lines = {
+        "Download": download_text(
+            len(download), sum(download), "measurement files", approx=True
+        )
+    }
+    if read_remotely:
+        lines["Read remotely"] = (
+            f"{read_remotely} measurement files (just the cropped area of each)"
+        )
+    if on_disk:
+        lines["Already on disk"] = (
+            f"{on_disk} measurement files in {S1_GRD_SAFE_PATH} (used instead)"
+        )
+    if converted:
+        lines["Already converted"] = f"{converted} GeoTIFFs (skipped)"
+    if missing:
+        lines["Not in scene"] = f"{missing} requested polarizations (skipped)"
+    print_dry_run(lines)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Search, crop or download, and convert Sentinel-1 IW GRDH or EW GRDM scenes for a saved AOI in "
@@ -189,6 +253,7 @@ def main() -> None:
         "concurrent downloads per user, so more doesn't help.",
     )
     add_speckle_arguments(parser, SPECKLE_WINDOW)
+    add_dry_run_argument(parser)
     args = parser.parse_args()
     if not 1 <= args.workers <= CDSE_MAX_DOWNLOADS:
         parser.error(
@@ -227,14 +292,17 @@ def main() -> None:
         f"\n{scenes.height} scenes found for {args.aoi} ({settings.label}, {args.start} to {args.end})"
         + (f"; {offline.height} more are offline and skipped" if offline.height else "")
     )
+    if args.dry_run:
+        report_dry_run(scenes, remote, crop_bbox, args)
+        return
     if scenes.is_empty():
         return
 
     # Log in once here (fails fast on bad credentials) and hand the tokens to the workers
     tokens = CdseAuth().state()
 
-    # TODO: this parallel runner (process pool, progress bar, captured worker output, failure summary) is 
-    # duplicated in several of the access.py files; move this (and other duplications) to a shared helper 
+    # TODO: this parallel runner (process pool, progress bar, captured worker output, failure summary) is
+    # duplicated in several of the access.py files; move this (and other duplications) to a shared helper
     # (e.g. utils/runner.py)
 
     # Scenes run in parallel worker processes; each prints when it finishes,

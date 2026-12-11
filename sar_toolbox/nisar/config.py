@@ -12,6 +12,15 @@ NISAR_DATASET = "NISAR"
 NISAR_DEFAULT_PROCESSING_LEVEL = "GCOV"
 NISAR_DATA_MATURITY = "PROVISIONAL"
 
+# PER-FREQUENCY SIZES (nisar-search --frequency)
+# Products whose .h5 holds frequencyA/frequencyB grids (SME2 has none)
+NISAR_FREQUENCY_PRODUCTS = ("GSLC", "GOFF", "GCOV", "GUNW")
+# Each granule's per-frequency size (MB), read once from its metadata and kept here so repeat searches skip it
+NISAR_FREQUENCY_SIZES_CSV = NISAR_GRANULE_CSV_PATH / "nisar_frequency_sizes.csv"
+# Granules whose sizes are read at once. Each read is ~3 small requests, ~5 s mostly latency; h5py serializes
+# threads, so these are worker processes (8 granules took 34 s in threads, 8 s in processes)
+NISAR_SIZE_WORKERS = 8
+
 # TESTING VARIABLES
 TEST_URL = "https://nisar.asf.earthdatacloud.nasa.gov/NISAR/NISAR_L2_GCOV_PROVISIONAL_V1/NISAR_L2_PR_GCOV_029_026_D_069_4005_DHDH_A_20260827T001756_20260827T001830_P05023_N_F_J_001/NISAR_L2_PR_GCOV_029_026_D_069_4005_DHDH_A_20260827T001756_20260827T001830_P05023_N_F_J_001.h5"
 TEST_XML_URL = "https://nisar.asf.earthdatacloud.nasa.gov/NISAR/NISAR_L2_GCOV_PROVISIONAL_V1/NISAR_L2_PR_GCOV_029_026_D_069_4005_DHDH_A_20260827T001756_20260827T001830_P05023_N_F_J_001/NISAR_L2_PR_GCOV_029_026_D_069_4005_DHDH_A_20260827T001756_20260827T001830_P05023_N_F_J_001.h5.iso.xml"
