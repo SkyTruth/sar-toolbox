@@ -3,6 +3,7 @@ import math
 import re
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
 import polars as pl
@@ -21,6 +22,7 @@ from sar_toolbox.alos2.config import (
     JAXA_L22_PREFIX,
 )
 from sar_toolbox.utils.geometry import unwrap_antimeridian
+from sar_toolbox.utils.results import BaseSearchResult, parse_bbox
 from sar_toolbox.utils.variables import (
     REQUEST_DATE,
     SEARCH_AOIS,
@@ -126,7 +128,16 @@ def fetch_footprint(client, scene_id: str):
     return unwrap_antimeridian(shape(resp.json()["geometry"]))
 
 
-def search_scenes(
+@dataclass(frozen=True, eq=False, repr=False, kw_only=True)
+class SearchResult(BaseSearchResult):
+    """PALSAR-2 ScanSAR L2.2 scenes found by search, with the search that found them."""
+
+    modes: tuple[str, ...] | None  # beam modes searched (None: all)
+
+    label = "ALOS-2 PALSAR-2 L2.2"
+
+
+def search(
     bbox: str,
     start: str,
     end: str,
@@ -134,8 +145,14 @@ def search_scenes(
     request_info: str = REQUEST_DATE,
     location: str | None = None,
     workers: int = 16,
-) -> pl.DataFrame:
-    min_lon, min_lat, max_lon, max_lat = (float(v) for v in bbox.split(","))
+) -> SearchResult:
+    """
+    PALSAR-2 ScanSAR L2.2 scenes in JAXA's public archive intersecting bbox ("min_lon,min_lat,max_lon,max_lat")
+    between start and end (YYYY-MM-DD, inclusive), oldest first, optionally only the given beam modes. Also
+    saved as a CSV in ALOS2_GRANULE_CSV_PATH. Returns a SearchResult: the scenes (.scenes) and the search's
+    settings.
+    """
+    min_lon, min_lat, max_lon, max_lat = parse_bbox(bbox)
     aoi = box(min_lon, min_lat, max_lon, max_lat)
     start_date, end_date = date.fromisoformat(start), date.fromisoformat(end)
 
@@ -183,10 +200,11 @@ def search_scenes(
 
     location_part = f"_{location}" if location is not None else ""
     ALOS2_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
-    df.write_csv(
+    csv_path = (
         ALOS2_GRANULE_CSV_PATH
         / f"ALOS-2_L2.2{location_part}_granules_{start}-{end}_requestMade{request_info}.csv"
     )
+    df.write_csv(csv_path)
     if df.is_empty():
         print(
             "No PALSAR-2 L2.2 scenes intersect this AOI in the date range. JAXA's free ScanSAR "
@@ -205,7 +223,15 @@ def search_scenes(
         )
     )
 
-    return df
+    return SearchResult(
+        scenes=df,
+        bbox=(min_lon, min_lat, max_lon, max_lat),
+        start=start,
+        end=end,
+        location=location,
+        csv_path=csv_path,
+        modes=tuple(modes) if modes else None,
+    )
 
 
 def main() -> None:
@@ -258,7 +284,7 @@ def main() -> None:
 
     request_date = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
 
-    search_scenes(
+    search(
         bbox=bbox,
         start=args.start,
         end=args.end,

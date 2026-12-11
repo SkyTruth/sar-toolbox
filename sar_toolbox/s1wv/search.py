@@ -1,4 +1,5 @@
 import argparse
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
 import polars as pl
@@ -12,6 +13,7 @@ from sar_toolbox.s1wv.config import (
     S1WV_PRODUCT_TYPE,
 )
 from sar_toolbox.utils.geometry import centre_lon_lat, unwrap_antimeridian
+from sar_toolbox.utils.results import BaseSearchResult, parse_bbox
 from sar_toolbox.utils.variables import (
     REQUEST_DATE,
     SEARCH_AOIS,
@@ -91,14 +93,27 @@ def vignette_rows(product: dict, aoi: Polygon) -> list[dict]:
     return rows
 
 
-def search_vignettes(
+@dataclass(frozen=True, eq=False, repr=False, kw_only=True)
+class SearchResult(BaseSearchResult):
+    """Sentinel-1 WV vignettes found by search (one row each in .scenes), with the search that found them."""
+
+    label = "Sentinel-1 WV"
+    row_noun = "vignettes"
+
+
+def search(
     bbox: str,
     start: str,
     end: str,
     request_info: str = REQUEST_DATE,
     location: str | None = None,
-) -> pl.DataFrame:
-    min_lon, min_lat, max_lon, max_lat = (float(v) for v in bbox.split(","))
+) -> SearchResult:
+    """
+    Sentinel-1 WV vignettes intersecting bbox ("min_lon,min_lat,max_lon,max_lat") in products starting between
+    start and end (YYYY-MM-DD, inclusive), one row per vignette, oldest first. Also saved as a CSV in
+    S1WV_GRANULE_CSV_PATH. Returns a SearchResult: the vignettes (.scenes) and the search's settings.
+    """
+    min_lon, min_lat, max_lon, max_lat = parse_bbox(bbox)
     aoi = box(min_lon, min_lat, max_lon, max_lat)
 
     with SyncClientBuilder().timeout(timedelta(seconds=120)).build() as client:
@@ -113,10 +128,11 @@ def search_vignettes(
 
     location_part = f"_{location}" if location is not None else ""
     S1WV_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
-    df.write_csv(
+    csv_path = (
         S1WV_GRANULE_CSV_PATH
         / f"S1_{S1WV_PRODUCT_TYPE.rstrip('_')}{location_part}_vignettes_{start}-{end}_requestMade{request_info}.csv"
     )
+    df.write_csv(csv_path)
     if df.is_empty():
         print(
             f"No WV vignettes intersect this AOI in the date range ({len(products)} WV products pass over its "
@@ -141,7 +157,14 @@ def search_vignettes(
         )
     )
 
-    return df
+    return SearchResult(
+        scenes=df,
+        bbox=(min_lon, min_lat, max_lon, max_lat),
+        start=start,
+        end=end,
+        location=location,
+        csv_path=csv_path,
+    )
 
 
 def main() -> None:
@@ -188,7 +211,7 @@ def main() -> None:
 
     request_date = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
 
-    search_vignettes(
+    search(
         bbox=bbox,
         start=args.start,
         end=args.end,

@@ -4,6 +4,7 @@ product.
 """
 
 import argparse
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
 import polars as pl
@@ -18,6 +19,7 @@ from sar_toolbox.s1grd.config import (
     mode_settings,
 )
 from sar_toolbox.utils.geometry import centre_lon_lat, unwrap_antimeridian
+from sar_toolbox.utils.results import BaseSearchResult, parse_bbox
 from sar_toolbox.utils.variables import (
     REQUEST_DATE,
     SEARCH_AOIS,
@@ -85,21 +87,32 @@ def scene_row(product: dict) -> dict:
     }
 
 
-def search_scenes(
+@dataclass(frozen=True, eq=False, repr=False, kw_only=True)
+class SearchResult(BaseSearchResult):
+    """Sentinel-1 IW GRDH or EW GRDM scenes found by search, with the search that found them."""
+
+    mode: str  # "iw" or "ew"
+
+    @property
+    def label(self) -> str:
+        return mode_settings(self.mode).label
+
+
+def search(
     bbox: str,
     start: str,
     end: str,
     mode: str,
     request_info: str = REQUEST_DATE,
     location: str | None = None,
-) -> pl.DataFrame:
+) -> SearchResult:
     """
     Scenes of mode "iw" (IW GRDH) or "ew" (EW GRDM) intersecting bbox ("min_lon,min_lat,max_lon,max_lat") between
     start and end (YYYY-MM-DD, inclusive), oldest first. Also saved as a CSV in S1_GRD_GRANULE_CSV_PATH, named for
-    the product type.
+    the product type. Returns a SearchResult: the scenes (.scenes) and the search's settings.
     """
     settings = mode_settings(mode)
-    min_lon, min_lat, max_lon, max_lat = (float(v) for v in bbox.split(","))
+    min_lon, min_lat, max_lon, max_lat = parse_bbox(bbox)
     aoi = box(min_lon, min_lat, max_lon, max_lat)
 
     with SyncClientBuilder().timeout(timedelta(seconds=120)).build() as client:
@@ -117,10 +130,11 @@ def search_scenes(
 
     location_part = f"_{location}" if location is not None else ""
     S1_GRD_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
-    df.write_csv(
+    csv_path = (
         S1_GRD_GRANULE_CSV_PATH
         / f"S1_{settings.product_type}{location_part}_granules_{start}-{end}_requestMade{request_info}.csv"
     )
+    df.write_csv(csv_path)
     if df.is_empty():
         print(f"No {settings.label} scenes intersect this AOI in the date range.")
     offline = df.filter(~pl.col("Online")).height
@@ -138,7 +152,15 @@ def search_scenes(
             "Online",
         )
     )
-    return df
+    return SearchResult(
+        scenes=df,
+        bbox=(min_lon, min_lat, max_lon, max_lat),
+        start=start,
+        end=end,
+        location=location,
+        csv_path=csv_path,
+        mode=mode,
+    )
 
 
 def add_mode_argument(parser: argparse.ArgumentParser) -> None:
@@ -190,7 +212,7 @@ def main() -> None:
     args = parser.parse_args()
     bbox = SEARCH_AOIS[args.aoi]["bbox"] if args.aoi else args.bbox
 
-    search_scenes(
+    search(
         bbox=bbox,
         start=args.start,
         end=args.end,

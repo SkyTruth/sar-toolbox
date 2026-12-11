@@ -130,12 +130,12 @@ Each sensor has its own package, with the same modules:
 
 | Module | NISAR (`sar_toolbox.nisar`) | ALOS-2 (`sar_toolbox.alos2`) | Sentinel-1 WV (`sar_toolbox.s1wv`) | Sentinel-1 IW/EW GRD (`sar_toolbox.s1grd`) |
 |---|---|---|---|---|
-| `search` | `search_scenes` | `search_scenes` | `search_vignettes` | `search_scenes` (`mode="iw"` or `"ew"`) |
+| `search` | `search` | `search` | `search` | `search` (`mode="iw"` or `"ew"`) |
 | `download` | `download_scenes` | `download_scenes` | `download_vignettes` | `download_scenes` |
 | `convert` | `convert_scene_to_geotiff` | `convert_scene_to_geotiff` | `convert_vignette_to_geotiff` | `convert_scene_to_geotiff` |
 | `config` | data subfolders, product layouts, limits | data subfolders, calibration, speckle ENL | data subfolders, calibration, speckle ENL | data subfolders, calibration, per-mode product type, pixel size, speckle ENL and remote-read limit |
 
-Sentinel-1 IW GRDH and EW GRDM share one package, `sar_toolbox.s1grd`, with the same modules and function names as ALOS-2 (`search_scenes`, `download_scenes`, `convert_scene_to_geotiff`).
+Sentinel-1 IW GRDH and EW GRDM share one package, `sar_toolbox.s1grd`, with the same modules and function names as ALOS-2 (`search`, `download_scenes`, `convert_scene_to_geotiff`).
 
 Other useful pieces:
 - `sar_toolbox.utils.variables.SEARCH_AOIS`: the AOIs (test AOIs plus your `aois.py`), each with a `"bbox"` string
@@ -145,7 +145,11 @@ Other useful pieces:
 The `access` modules hold the all-in-one command-line runs (`nisar-access`, ...). From Python, chain search, download and convert yourself as below.
 
 Things to know:
-- **Search** functions take a bbox string (`"min_lon,min_lat,max_lon,max_lat"`) and `YYYY-MM-DD` dates. They return a [polars](https://docs.pola.rs/) DataFrame and also save it as a CSV in the data folder. Pass `location=` to put a label in the CSV's name.
+- **Search** functions take a bbox string (`"min_lon,min_lat,max_lon,max_lat"`) and `YYYY-MM-DD` dates, and save what they find as a CSV in the data folder. Pass `location=` to put a label in the CSV's name. Each returns a `SearchResult` (defined in its `search` module), which holds:
+  - `.scenes`: the scenes found, as a [polars](https://docs.pola.rs/) DataFrame, one row per scene (per vignette for Sentinel-1 WV). It's the same table as the CSV.
+  - `.bbox` (a tuple of floats), `.start`, `.end`, `.location` and `.csv_path`: the search that found them, plus each sensor's own settings (`.mode` for `s1grd`, `.modes` for `alos2`, `.processing_level` for `nisar`).
+
+  Printing a result shows a summary, and `len(result)` is the number of rows. The attributes can't be reassigned (e.g. `result.start = ...` raises an error), so the scenes always match the search recorded with them. To work with the scenes, use `result.scenes`, e.g. `result.scenes.filter(pl.col("Online"))`.
 - **Convert** functions take a crop `bbox` as a list of floats, `[min_lon, min_lat, max_lon, max_lat]`, and return the path of the GeoTIFF they wrote. An existing output is kept unless you pass `overwrite=True`.
 - **Data folder:** if you set it from a script instead of `.env`, do it before the first `sar_toolbox` import, since settings are read on import:
 
@@ -153,7 +157,7 @@ Things to know:
   import os
   os.environ["SAR_TOOLBOX_DATA_DIR"] = "/path/to/sar-toolbox-data"
 
-  from sar_toolbox.alos2.search import search_scenes  # noqa: E402
+  from sar_toolbox.alos2.search import search  # noqa: E402
   ```
 
 ## ALOS-2: search, then crop straight from JAXA's bucket
@@ -164,18 +168,18 @@ No login needed. Passing a scene's URL (from the search results) with a crop rea
 import polars as pl
 
 from sar_toolbox.alos2.convert import convert_scene_to_geotiff
-from sar_toolbox.alos2.search import search_scenes
+from sar_toolbox.alos2.search import search
 from sar_toolbox.utils.variables import SEARCH_AOIS
 
 aoi = "drc-test-area"
-bbox = SEARCH_AOIS[aoi]["bbox"]
-scenes = search_scenes(bbox, "2024-01-01", "2024-06-30", location=aoi)
+res = search(SEARCH_AOIS[aoi]["bbox"], "2024-01-01", "2024-06-30", location=aoi)
+print(res)  # summary: number of scenes, dates, AOI, where the CSV was saved
 
 # Dual-pol scenes only, oldest to newest
-dual_pol = scenes.filter(pl.col("Polarization") == "HH+HV").sort("Acquisition Date")
+dual_pol = res.scenes.filter(pl.col("Polarization") == "HH+HV").sort("Acquisition Date")
 print(dual_pol.select("Granule Name", "Acquisition Date", "Beam Mode"))
 
-crop = [float(v) for v in bbox.split(",")]
+crop = list(res.bbox)
 latest = dual_pol.row(-1, named=True)
 hh = convert_scene_to_geotiff(latest["URL"], bbox=crop, aoi_name=aoi)  # linear gamma0
 # gamma0 in dB
@@ -193,16 +197,17 @@ import polars as pl
 
 from sar_toolbox.nisar.convert import convert_scene_to_geotiff
 from sar_toolbox.nisar.download import download_scenes
-from sar_toolbox.nisar.search import search_scenes
+from sar_toolbox.nisar.search import search
 from sar_toolbox.utils.variables import SEARCH_AOIS
 
 aoi = "wva-test-area"
-bbox = SEARCH_AOIS[aoi]["bbox"]
-granules = search_scenes(bbox, "2025-11-01", "2026-11-30", processing_level="GCOV", location=aoi)
-descending = granules.filter(pl.col("Ascending or Descending?") == "DESCENDING")
+res = search(
+    SEARCH_AOIS[aoi]["bbox"], "2025-11-01", "2026-11-30", processing_level="GCOV", location=aoi
+)
+descending = res.scenes.filter(pl.col("Ascending or Descending?") == "DESCENDING")
 
 # Read just the AOI from each scene (frequency B is lower resolution and much smaller than A)
-crop = [float(v) for v in bbox.split(",")]
+crop = list(res.bbox)
 for url in descending["URL"]:
     convert_scene_to_geotiff(url, frequency="B", bbox=crop, aoi_name=aoi, db=True)
 
@@ -218,19 +223,18 @@ Searching needs no login; downloading needs `EARTHDATA_TOKEN` (from ASF, the def
 ```python
 from sar_toolbox.s1wv.convert import convert_vignette_to_geotiff
 from sar_toolbox.s1wv.download import download_vignettes
-from sar_toolbox.s1wv.search import search_vignettes
+from sar_toolbox.s1wv.search import search
 from sar_toolbox.utils.variables import SEARCH_AOIS
 
 aoi = "s1wv-timor-sea-test-area"
-vignettes = search_vignettes(
-    SEARCH_AOIS[aoi]["bbox"], "2025-02-01", "2025-02-28", location=aoi
-)
+res = search(SEARCH_AOIS[aoi]["bbox"], "2025-02-01", "2025-02-28", location=aoi)
 
-measurement_files = download_vignettes(vignettes)  # from ASF; source="cdse" to use CDSE
+# One row per vignette; from ASF, or source="cdse" to use CDSE
+measurement_files = download_vignettes(res.scenes)
 geotiffs = [convert_vignette_to_geotiff(f) for f in measurement_files]
 ```
 
-With `source="cdse"`, filter out vignettes in products CDSE lists as offline first (`vignettes.filter(pl.col("Online"))`); they can't be downloaded from CDSE until it restores them.
+With `source="cdse"`, filter out vignettes in products CDSE lists as offline first (`res.scenes.filter(pl.col("Online"))`); they can't be downloaded from CDSE until it restores them.
 
 ## Sentinel-1 IW and EW GRD: search, download, convert
 
@@ -241,16 +245,15 @@ import polars as pl
 
 from sar_toolbox.s1grd.convert import convert_scene_to_geotiff
 from sar_toolbox.s1grd.download import download_scenes
-from sar_toolbox.s1grd.search import search_scenes
+from sar_toolbox.s1grd.search import search
 from sar_toolbox.utils.variables import SEARCH_AOIS
 
 aoi = "leaky-infrastructure-70111"
-bbox = SEARCH_AOIS[aoi]["bbox"]
-scenes = search_scenes(bbox, "2026-10-01", "2026-10-12", mode="iw", location=aoi)
-online = scenes.filter(pl.col("Online"))
+res = search(SEARCH_AOIS[aoi]["bbox"], "2026-10-01", "2026-10-12", mode="iw", location=aoi)
+online = res.scenes.filter(pl.col("Online"))
 
 measurement_files = download_scenes(online.head(1), polarizations=["VH"])
-crop = [float(v) for v in bbox.split(",")]
+crop = list(res.bbox)
 # Noise-removed sigma0; or quantity="gamma0" or "dn", db=True, speckle=SpeckleFilter("lee", 5)
 geotiffs = [
     convert_scene_to_geotiff(f, bbox=crop, aoi_name=aoi) for f in measurement_files
@@ -307,6 +310,7 @@ targets = json.loads(geojson.read_text())["features"]
 - `sar_toolbox/utils/aois.py`: private AOIs (git-ignored)
 - `sar_toolbox/utils/generate_aoi_details.py`: interactive helper that builds an AOI entry
 - `sar_toolbox/utils/raster.py`: GeoTIFF helpers shared by the converters (intensity / dB output, block-wise reprojection)
+- `sar_toolbox/utils/results.py`: `BaseSearchResult`, the base of each sensor's `SearchResult` (what `search` returns: the scenes plus the search that found them)
 - `sar_toolbox/utils/setup.py`: one-time setup; creates `.env`, `sar_toolbox/utils/aois.py`, `archive/`, and the `data/` folders if missing
 - `sar_toolbox/utils/variables.py`: settings shared by every sensor: `.env` loading (Earthdata and CDSE logins), repo and data paths (data folder from `SAR_TOOLBOX_DATA_DIR`, default `data/`), request timestamp, default speckle window, AOIs (each sensor's own settings are in its `config.py`)
 - `data/`: git-ignored except `.gitkeep`; the default data folder when working in the repo (set `SAR_TOOLBOX_DATA_DIR` in `.env` to use another)

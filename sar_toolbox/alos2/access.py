@@ -17,7 +17,7 @@ from sar_toolbox.alos2.config import (
 )
 from sar_toolbox.alos2.convert import convert_scene_to_geotiff
 from sar_toolbox.alos2.download import URL_COLUMNS, download_scene, file_name
-from sar_toolbox.alos2.search import search_scenes
+from sar_toolbox.alos2.search import search
 from sar_toolbox.processing.speckle import add_speckle_arguments
 from sar_toolbox.utils.geometry import crop_pixels, epsg_crs
 from sar_toolbox.utils.variables import (
@@ -179,13 +179,13 @@ def main() -> None:
         f"{'Reading only the cropped area of each file remotely' if remote else 'Downloading whole files'} ({reason})"
     )
 
-    granules = search_scenes(
+    granules = search(
         bbox=bbox_str,
         start=args.start,
         end=args.end,
         modes=args.mode,
         location=args.aoi,
-    )
+    ).scenes
     scenes = granules.unique(subset="Granule Name", keep="first", maintain_order=True)
     print(
         f"\n{scenes.height} scenes found for {args.aoi} (PALSAR-2 L2.2, {args.start} to {args.end})"

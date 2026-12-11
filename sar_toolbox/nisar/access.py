@@ -19,7 +19,7 @@ from sar_toolbox.nisar.config import (
 )
 from sar_toolbox.nisar.convert import convert_scene_to_geotiff
 from sar_toolbox.nisar.download import download_scene
-from sar_toolbox.nisar.search import search_scenes
+from sar_toolbox.nisar.search import search
 from sar_toolbox.processing.speckle import add_speckle_arguments
 from sar_toolbox.utils.geometry import crop_pixels, epsg_crs
 from sar_toolbox.utils.variables import (
@@ -198,13 +198,13 @@ def main() -> None:
         f"{'Reading only the needed band(s) remotely' if remote else 'Downloading each whole .h5'} ({reason})"
     )
 
-    granules = search_scenes(
+    granules = search(
         bbox=bbox_str,
         start=args.start,
         end=args.end,
         processing_level=args.product,
         location=args.aoi,
-    )
+    ).scenes
     scenes = granules.unique(
         subset="Granule Name", keep="first", maintain_order=True
     ).select("Granule Name", "URL")

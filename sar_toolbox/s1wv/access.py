@@ -30,7 +30,7 @@ from sar_toolbox.s1wv.download import (
     resolve_vignette,
     retry_hint,
 )
-from sar_toolbox.s1wv.search import search_vignettes
+from sar_toolbox.s1wv.search import search
 from sar_toolbox.utils.geometry import epsg_crs
 from sar_toolbox.utils.variables import (
     SEARCH_AOIS,
@@ -146,12 +146,12 @@ def main() -> None:
     except RuntimeError as exc:
         parser.exit(1, f"{exc}\n")
 
-    granules = search_vignettes(
+    granules = search(
         bbox=SEARCH_AOIS[args.aoi]["bbox"],
         start=args.start,
         end=args.end,
         location=args.aoi,
-    )
+    ).scenes
     vignettes = granules.unique(
         subset=["Granule Name", "Vignette"], keep="first", maintain_order=True
     )

@@ -1,7 +1,6 @@
 import argparse
+from dataclasses import dataclass
 from datetime import UTC, datetime
-
-import polars as pl
 
 from sar_toolbox.nisar.config import (
     NISAR_DATA_MATURITY,
@@ -14,13 +13,29 @@ from sar_toolbox.providers.asf import (
     ASF_API_BASE,
     ASF_OUT,
 )
+from sar_toolbox.utils.results import BaseSearchResult, parse_bbox
 from sar_toolbox.utils.variables import (
     REQUEST_DATE,
     SEARCH_AOIS,
 )
 
 
-def search_scenes(
+@dataclass(frozen=True, eq=False, repr=False, kw_only=True)
+class SearchResult(BaseSearchResult):
+    """NISAR granules found by search, with the search that found them."""
+
+    dataset: str
+    processing_level: str  # e.g. GCOV or GSLC
+    data_maturity: str
+
+    row_noun = "granules"
+
+    @property
+    def label(self) -> str:
+        return f"{self.dataset} {self.processing_level}"
+
+
+def search(
     bbox: str,
     start: str,
     end: str,
@@ -31,8 +46,11 @@ def search_scenes(
     data_maturity: str = NISAR_DATA_MATURITY,
     out: str = ASF_OUT,
     location: str | None = None,
-) -> pl.DataFrame:
-    """Search ASF for NISAR granules, save the results to NISAR_GRANULE_CSV_PATH and print a summary."""
+) -> SearchResult:
+    """
+    Search ASF for NISAR granules, save the results to NISAR_GRANULE_CSV_PATH and print a summary. Returns a
+    SearchResult: the granules (.scenes) and the search's settings.
+    """
     df = asf.search_granules(
         dataset=dataset,
         processing_level=processing_level,
@@ -45,10 +63,11 @@ def search_scenes(
     )
     location_part = f"_{location}" if location is not None else ""
     NISAR_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
-    df.write_csv(
+    csv_path = (
         NISAR_GRANULE_CSV_PATH
         / f"{dataset}_{processing_level}{location_part}_granules_{start}-{end}_requestMade{request_info}.{out}"
     )
+    df.write_csv(csv_path)
     print(
         df.select(
             [
@@ -62,7 +81,17 @@ def search_scenes(
         )
     )
 
-    return df
+    return SearchResult(
+        scenes=df,
+        bbox=parse_bbox(bbox),
+        start=start,
+        end=end,
+        location=location,
+        csv_path=csv_path,
+        dataset=dataset,
+        processing_level=processing_level,
+        data_maturity=data_maturity,
+    )
 
 
 def main() -> None:
@@ -136,7 +165,7 @@ def main() -> None:
 
     request_date = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
 
-    search_scenes(
+    search(
         dataset=args.dataset,
         processing_level=args.processing_level,
         request_info=request_date,
