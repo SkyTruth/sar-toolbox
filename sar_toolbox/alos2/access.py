@@ -16,9 +16,15 @@ from sar_toolbox.alos2.config import (
     ALOS2_TIF_PATH,
 )
 from sar_toolbox.alos2.convert import convert_scene_to_geotiff
-from sar_toolbox.alos2.download import URL_COLUMNS, download_scene, file_name
+from sar_toolbox.alos2.download import (
+    SIZE_COLUMNS,
+    URL_COLUMNS,
+    download_scene,
+    file_name,
+)
 from sar_toolbox.alos2.search import search_scenes
 from sar_toolbox.processing.speckle import add_speckle_arguments
+from sar_toolbox.utils.dry_run import add_dry_run_argument, download_text, print_dry_run
 from sar_toolbox.utils.geometry import crop_pixels, epsg_crs
 from sar_toolbox.utils.variables import (
     SEARCH_AOIS,
@@ -83,6 +89,44 @@ def process_scene(
         except (RequestError, RuntimeError, OSError, ValueError) as exc:
             return tifs, str(exc), output.getvalue()
     return tifs, None, output.getvalue()
+
+
+def report_dry_run(scenes, remote: bool, args: argparse.Namespace) -> None:
+    """
+    What a run would fetch for these scenes (one search row each): the HH/HV files (read remotely or
+    downloaded), the mask with --mask (always downloaded), and which are already on disk.
+    """
+    download, read_remotely, on_disk, no_hv = [], 0, 0, 0
+    for row in scenes.iter_rows(named=True):
+        files = [("MSK", False)] if args.mask else []
+        for pol in args.polarization:
+            if row[URL_COLUMNS[pol]]:
+                files.append((pol, remote))
+            else:
+                no_hv += 1
+        for kind, read_in_place in files:
+            if (ALOS2_TIF_PATH / f"{file_name(row[URL_COLUMNS[kind]])}.tif").exists():
+                on_disk += 1
+            elif read_in_place:
+                read_remotely += 1
+            else:
+                download.append((kind, row[SIZE_COLUMNS[kind]] or 0))
+    kinds = [kind for kind, _ in download]
+    counts = ", ".join(f"{kinds.count(k)} {k}" for k in URL_COLUMNS if k in kinds)
+    lines = {
+        "Download": download_text(
+            len(download), sum(mb for _, mb in download), f"files ({counts})"
+        )
+    }
+    if read_remotely:
+        lines["Read remotely"] = (
+            f"{read_remotely} HH/HV files (just the cropped area of each)"
+        )
+    if on_disk:
+        lines["Already on disk"] = f"{on_disk} files in {ALOS2_TIF_PATH} (used instead)"
+    if no_hv:
+        lines["No HV"] = f"{no_hv} HH-only scenes (skipped)"
+    print_dry_run(lines)
 
 
 def main() -> None:
@@ -158,6 +202,7 @@ def main() -> None:
         help="Scenes processed in parallel (default: 4). Speeds up remote reads; whole-file downloads share bandwidth.",
     )
     add_speckle_arguments(parser, SPECKLE_WINDOW)
+    add_dry_run_argument(parser)
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be at least 1")
@@ -190,6 +235,9 @@ def main() -> None:
     print(
         f"\n{scenes.height} scenes found for {args.aoi} (PALSAR-2 L2.2, {args.start} to {args.end})"
     )
+    if args.dry_run:
+        report_dry_run(scenes, remote, args)
+        return
 
     # Scenes run in parallel worker processes; each prints when it finishes,
     # above a progress bar of scenes done (bar.write keeps the bar at the bottom)

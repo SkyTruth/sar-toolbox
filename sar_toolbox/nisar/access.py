@@ -4,6 +4,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import redirect_stdout
 from pathlib import Path
 
+import polars as pl
 from pyreqwest.client import SyncClientBuilder
 from pyreqwest.exceptions import RequestError
 from tqdm import tqdm
@@ -21,6 +22,7 @@ from sar_toolbox.nisar.convert import convert_scene_to_geotiff
 from sar_toolbox.nisar.download import download_scene
 from sar_toolbox.nisar.search import search_scenes
 from sar_toolbox.processing.speckle import add_speckle_arguments
+from sar_toolbox.utils.dry_run import add_dry_run_argument, download_text, print_dry_run
 from sar_toolbox.utils.geometry import crop_pixels, epsg_crs
 from sar_toolbox.utils.variables import (
     EARTHDATA_TOKEN,
@@ -85,6 +87,36 @@ def process_scene(
         ) as exc:
             return tifs, str(exc), output.getvalue()
     return tifs, None, output.getvalue()
+
+
+def report_dry_run(scenes: pl.DataFrame, remote: bool) -> None:
+    """What a run would fetch for these scenes (one search row each): downloads, remote reads, local .h5s."""
+    scenes = scenes.with_columns(
+        on_disk=pl.Series(
+            [(NISAR_H5_PATH / f"{n}.h5").exists() for n in scenes["Granule Name"]],
+            dtype=pl.Boolean,
+        ),
+        # ASF writes sizes as padded text, e.g. "   2013.27"
+        mb=pl.col("Size (MB)").cast(pl.String).str.strip_chars().cast(pl.Float64),
+    )
+    fetch = scenes.filter(~pl.col("on_disk"))
+    lines = (
+        {
+            "Download": "nothing",
+            "Read remotely": f"{fetch.height} scenes (just the needed band(s) of each .h5)",
+        }
+        if remote
+        else {
+            "Download": download_text(
+                fetch.height, fetch["mb"].sum(), "whole .h5 files"
+            ),
+        }
+    )
+    if on_disk := scenes.height - fetch.height:
+        lines["Already on disk"] = (
+            f"{on_disk} .h5 files in {NISAR_H5_PATH} (used instead)"
+        )
+    print_dry_run(lines)
 
 
 def main() -> None:
@@ -161,13 +193,16 @@ def main() -> None:
         "downloads share bandwidth, so gain little and each needs ~6 GB of disk at once.",
     )
     add_speckle_arguments(parser, SPECKLE_WINDOW)
+    add_dry_run_argument(parser)
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be at least 1")
 
-    # download_scene doesn't check the token itself, so fail before searching
+    # download_scene doesn't check the token itself, so fail before searching (a dry run only warns)
     if not EARTHDATA_TOKEN:
-        raise SystemExit("EARTHDATA_TOKEN is not set; add it to .env")
+        if not args.dry_run:
+            raise SystemExit("EARTHDATA_TOKEN is not set; add it to .env")
+        print("Note: EARTHDATA_TOKEN is not set; a real run needs it (add it to .env)")
 
     bbox_str = SEARCH_AOIS[args.aoi]["bbox"]
     # Converter expects (min_lon, min_lat, max_lon, max_lat) as floats
@@ -205,12 +240,14 @@ def main() -> None:
         processing_level=args.product,
         location=args.aoi,
     )
-    scenes = granules.unique(
-        subset="Granule Name", keep="first", maintain_order=True
-    ).select("Granule Name", "URL")
+    scenes = granules.unique(subset="Granule Name", keep="first", maintain_order=True)
     print(
         f"\n{scenes.height} scenes found for {args.aoi} ({args.product}, {args.start} to {args.end})"
     )
+    if args.dry_run:
+        report_dry_run(scenes, remote)
+        return
+    scenes = scenes.select("Granule Name", "URL")
 
     # Scenes run in parallel worker processes (h5py serializes threads); each prints when it finishes,
     # above a progress bar of scenes done (bar.write keeps the bar at the bottom)

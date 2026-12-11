@@ -10,8 +10,9 @@ from sar_toolbox.alos2.config import (
     ALOS2_TIF_PATH,
 )
 
-# Granule CSV column holding each file's URL
+# Granule CSV column holding each file's URL, and its size
 URL_COLUMNS = {"HH": "URL", "HV": "HV URL", "MSK": "MSK URL"}
+SIZE_COLUMNS = {"HH": "HH Size (MB)", "HV": "HV Size (MB)", "MSK": "MSK Size (MB)"}
 
 
 def read_df(granule_csv: str):

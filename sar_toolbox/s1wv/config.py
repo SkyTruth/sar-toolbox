@@ -11,6 +11,9 @@ S1WV_GEOTIFF_PATH = DATA_DIRECTORY / "s1wv_geotiffs"
 
 # WV SLC vignettes from the Copernicus Data Space Ecosystem (CDSE; see sar_toolbox/providers/cdse.py)
 S1WV_PRODUCT_TYPE = "WV_SLC__1S"  # WV is only distributed as SLC (and L2 OCN), not GRD
+# Typical size of one vignette's measurement .tiff (85-110 MB), for s1wv-access --dry-run's estimate; the
+# search doesn't give per-vignette sizes
+S1WV_VIGNETTE_SIZE_MB = 100
 # Multilook to about the resolution of IW GRDH (ground range, azimuth), so vignettes look like S1 GRD
 S1WV_GRD_RESOLUTION_M = (20, 22)
 # Pixel size of the geocoded (UTM) output; about the resolution after multilooking

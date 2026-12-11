@@ -1,5 +1,6 @@
 import argparse
 import io
+import json
 import xml.etree.ElementTree as ET
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import redirect_stdout
@@ -17,13 +18,20 @@ from sar_toolbox.providers.cdse import (
 )
 from sar_toolbox.s1wv.config import (
     S1WV_GEOTIFF_PATH,
+    S1WV_SAFE_PATH,
+    S1WV_VIGNETTE_SIZE_MB,
 )
 from sar_toolbox.s1wv.convert import (
     convert_vignette_to_geotiff,
     output_path,
 )
-from sar_toolbox.s1wv.download import download_vignette, resolve_vignette
+from sar_toolbox.s1wv.download import (
+    download_vignette,
+    product_dir,
+    resolve_vignette,
+)
 from sar_toolbox.s1wv.search import search_vignettes
+from sar_toolbox.utils.dry_run import add_dry_run_argument, download_text, print_dry_run
 from sar_toolbox.utils.geometry import epsg_crs
 from sar_toolbox.utils.variables import (
     SEARCH_AOIS,
@@ -66,6 +74,47 @@ def process_vignette(
         except (RequestError, RuntimeError, OSError, ValueError, ET.ParseError) as exc:
             return None, str(exc), output.getvalue()
     return tif, None, output.getvalue()
+
+
+def report_dry_run(vignettes: pl.DataFrame, args: argparse.Namespace) -> None:
+    """
+    What a run would do with these online vignettes (one search row each). A vignette's file name is only known
+    once a run has looked it up (that needs a login; the answer is cached in its product folder), so a vignette
+    not looked up yet counts as a download.
+    """
+    download, on_disk, converted = 0, 0, 0
+    for row in vignettes.iter_rows(named=True):
+        cache = (
+            product_dir(row["Granule Name"]) / f"vignette_{row['Vignette']:03d}.json"
+        )
+        tiff = json.loads(cache.read_text())["file"] if cache.exists() else None
+        if (
+            tiff
+            and output_path(tiff, args.out_dir, args.speckle, args.crs).exists()
+            and not args.overwrite
+        ):
+            converted += 1
+        elif (
+            tiff and (product_dir(row["Granule Name"]) / "measurement" / tiff).exists()
+        ):
+            on_disk += 1
+        else:
+            download += 1
+    lines = {
+        "Download": download_text(
+            download,
+            download * S1WV_VIGNETTE_SIZE_MB,
+            f"measurement files (~{S1WV_VIGNETTE_SIZE_MB} MB each)",
+            approx=True,
+        )
+    }
+    if on_disk:
+        lines["Already on disk"] = (
+            f"{on_disk} measurement files in {S1WV_SAFE_PATH} (used instead)"
+        )
+    if converted:
+        lines["Already converted"] = f"{converted} GeoTIFFs (skipped)"
+    print_dry_run(lines)
 
 
 def main() -> None:
@@ -120,6 +169,7 @@ def main() -> None:
         f"{CDSE_MAX_DOWNLOADS} concurrent downloads per user, so more doesn't help.",
     )
     add_speckle_arguments(parser, SPECKLE_WINDOW)
+    add_dry_run_argument(parser, "vignettes")
     args = parser.parse_args()
     if not 1 <= args.workers <= CDSE_MAX_DOWNLOADS:
         parser.error(
@@ -145,6 +195,9 @@ def main() -> None:
             else ""
         )
     )
+    if args.dry_run:
+        report_dry_run(vignettes, args)
+        return
     if vignettes.is_empty():
         return
 
