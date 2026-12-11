@@ -145,9 +145,17 @@ Other useful pieces:
 The `access` modules hold the all-in-one command-line runs (`nisar-access`, ...). From Python, chain search, download and convert yourself as below.
 
 Things to know:
-- **Search** functions take a bbox string (`"min_lon,min_lat,max_lon,max_lat"`) and `YYYY-MM-DD` dates, and save what they find as a CSV in the data folder. Pass `location=` to put a label in the CSV's name. Each returns a `SearchResult` (defined in its `search` module), which holds:
+- **Search** functions take an AOI and `YYYY-MM-DD` dates (both inclusive), and save what they find as a CSV in the data folder. The AOI can be:
+  - a name from `SEARCH_AOIS`, e.g. `search("drc-test-area", ...)`
+  - a bbox string, `"min_lon,min_lat,max_lon,max_lat"`, or a tuple or list of those four numbers
+  - any [shapely](https://shapely.readthedocs.io/) geometry in longitude/latitude (EPSG:4326), e.g. a polygon from a GeoJSON (`gpd.read_file(path).to_crs(4326).union_all()`) or a point
+
+  Scenes are matched against the geometry itself, not just its bounding box. A very detailed geometry (over 200 vertices) is sent to the catalogue as its convex hull or bounding box, to keep the request short. Searches that have each scene's footprint (ALOS-2 and both Sentinel-1 searches) then drop scenes that miss the geometry itself, while NISAR's may keep a few that only touch the hull or box. `location=` puts a label in the CSV's name; it defaults to the AOI's name when the AOI is given by name.
+
+  Each search returns a `SearchResult` (defined in its `search` module), which holds:
   - `.scenes`: the scenes found, as a [polars](https://docs.pola.rs/) DataFrame, one row per scene (per vignette for Sentinel-1 WV). It's the same table as the CSV.
-  - `.bbox` (a tuple of floats), `.start`, `.end`, `.location` and `.csv_path`: the search that found them, plus each sensor's own settings (`.mode` for `s1grd`, `.modes` for `alos2`, `.processing_level` for `nisar`).
+  - `.aoi`: the AOI as a shapely geometry (a rectangle when given as a name or bbox), and `.bbox`: its bounds as a tuple, `(min_lon, min_lat, max_lon, max_lat)`. Convert functions crop to the bbox, so a polygon AOI is cropped to its bounding rectangle.
+  - `.start`, `.end`, `.location` and `.csv_path`: the rest of the search that found them, plus each sensor's own settings (`.mode` for `s1grd`, `.modes` for `alos2`, `.processing_level` for `nisar`).
 
   Printing a result shows a summary, and `len(result)` is the number of rows. The attributes can't be reassigned (e.g. `result.start = ...` raises an error), so the scenes always match the search recorded with them. To work with the scenes, use `result.scenes`, e.g. `result.scenes.filter(pl.col("Online"))`.
 - **Convert** functions take a crop `bbox` as a list of floats, `[min_lon, min_lat, max_lon, max_lat]`, and return the path of the GeoTIFF they wrote. An existing output is kept unless you pass `overwrite=True`.
@@ -169,10 +177,9 @@ import polars as pl
 
 from sar_toolbox.alos2.convert import convert_scene_to_geotiff
 from sar_toolbox.alos2.search import search
-from sar_toolbox.utils.variables import SEARCH_AOIS
 
 aoi = "drc-test-area"
-res = search(SEARCH_AOIS[aoi]["bbox"], "2024-01-01", "2024-06-30", location=aoi)
+res = search(aoi, "2024-01-01", "2024-06-30")
 print(res)  # summary: number of scenes, dates, AOI, where the CSV was saved
 
 # Dual-pol scenes only, oldest to newest
@@ -198,12 +205,9 @@ import polars as pl
 from sar_toolbox.nisar.convert import convert_scene_to_geotiff
 from sar_toolbox.nisar.download import download_scenes
 from sar_toolbox.nisar.search import search
-from sar_toolbox.utils.variables import SEARCH_AOIS
 
 aoi = "wva-test-area"
-res = search(
-    SEARCH_AOIS[aoi]["bbox"], "2025-11-01", "2026-11-30", processing_level="GCOV", location=aoi
-)
+res = search(aoi, "2025-11-01", "2026-11-30", processing_level="GCOV")
 descending = res.scenes.filter(pl.col("Ascending or Descending?") == "DESCENDING")
 
 # Read just the AOI from each scene (frequency B is lower resolution and much smaller than A)
@@ -224,10 +228,9 @@ Searching needs no login; downloading needs `EARTHDATA_TOKEN` (from ASF, the def
 from sar_toolbox.s1wv.convert import convert_vignette_to_geotiff
 from sar_toolbox.s1wv.download import download_vignettes
 from sar_toolbox.s1wv.search import search
-from sar_toolbox.utils.variables import SEARCH_AOIS
 
 aoi = "s1wv-timor-sea-test-area"
-res = search(SEARCH_AOIS[aoi]["bbox"], "2025-02-01", "2025-02-28", location=aoi)
+res = search(aoi, "2025-02-01", "2025-02-28")
 
 # One row per vignette; from ASF, or source="cdse" to use CDSE
 measurement_files = download_vignettes(res.scenes)
@@ -246,10 +249,9 @@ import polars as pl
 from sar_toolbox.s1grd.convert import convert_scene_to_geotiff
 from sar_toolbox.s1grd.download import download_scenes
 from sar_toolbox.s1grd.search import search
-from sar_toolbox.utils.variables import SEARCH_AOIS
 
 aoi = "leaky-infrastructure-70111"
-res = search(SEARCH_AOIS[aoi]["bbox"], "2026-10-01", "2026-10-12", mode="iw", location=aoi)
+res = search(aoi, "2026-10-01", "2026-10-12", mode="iw")
 online = res.scenes.filter(pl.col("Online"))
 
 measurement_files = download_scenes(online.head(1), polarizations=["VH"])

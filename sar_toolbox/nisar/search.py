@@ -2,6 +2,8 @@ import argparse
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from shapely.geometry.polygon import orient
+
 from sar_toolbox.nisar.config import (
     NISAR_DATA_MATURITY,
     NISAR_DATASET,
@@ -13,7 +15,13 @@ from sar_toolbox.providers.asf import (
     ASF_API_BASE,
     ASF_OUT,
 )
-from sar_toolbox.utils.results import BaseSearchResult, parse_bbox
+from sar_toolbox.utils.results import (
+    AoiInput,
+    BaseSearchResult,
+    is_box,
+    query_geometry,
+    resolve_aoi,
+)
 from sar_toolbox.utils.variables import (
     REQUEST_DATE,
     SEARCH_AOIS,
@@ -36,7 +44,7 @@ class SearchResult(BaseSearchResult):
 
 
 def search(
-    bbox: str,
+    aoi: AoiInput,
     start: str,
     end: str,
     url_base: str = ASF_API_BASE,
@@ -48,13 +56,26 @@ def search(
     location: str | None = None,
 ) -> SearchResult:
     """
-    Search ASF for NISAR granules, save the results to NISAR_GRANULE_CSV_PATH and print a summary. Returns a
-    SearchResult: the granules (.scenes) and the search's settings.
+    Search ASF for NISAR granules intersecting aoi (a SEARCH_AOIS name, a bbox string or tuple, or a shapely
+    geometry in lon/lat), save the results to NISAR_GRANULE_CSV_PATH and print a summary. location labels the
+    CSV's name (defaults to the AOI's name, if given by name). Returns a SearchResult: the granules (.scenes) and
+    the search's settings.
     """
+    geom, name = resolve_aoi(aoi)
+    location = location or name
+    # A rectangle goes as a bbox, as before; any other shape as counter-clockwise WKT, which ASF expects. ASF's
+    # CSV has no footprints, so a detailed AOI sent as its hull or bbox may list a few granules that miss it.
+    if is_box(geom):
+        area = {"bbox": ",".join(f"{v}" for v in geom.bounds)}
+    else:
+        query = query_geometry(geom)
+        if query.geom_type == "Polygon":
+            query = orient(query, sign=1.0)
+        area = {"bbox": None, "intersects_with": query.wkt}
     df = asf.search_granules(
         dataset=dataset,
         processing_level=processing_level,
-        bbox=bbox,
+        **area,
         start=start,
         end=end,
         data_maturity=data_maturity,
@@ -83,7 +104,7 @@ def search(
 
     return SearchResult(
         scenes=df,
-        bbox=parse_bbox(bbox),
+        aoi=geom,
         start=start,
         end=end,
         location=location,
@@ -160,8 +181,6 @@ def main() -> None:
     )
 
     args = parser.parse_args()
-    bbox = SEARCH_AOIS[args.aoi]["bbox"] if args.aoi else args.bbox
-    location = args.location or args.aoi
 
     request_date = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
 
@@ -170,11 +189,11 @@ def main() -> None:
         processing_level=args.processing_level,
         request_info=request_date,
         data_maturity=args.data_maturity,
-        bbox=bbox,
+        aoi=args.aoi or args.bbox,
         start=args.start,
         end=args.end,
         out=args.out,
-        location=location,
+        location=args.location,
     )
 
 

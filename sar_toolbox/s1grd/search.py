@@ -9,7 +9,8 @@ from datetime import UTC, date, datetime, timedelta
 
 import polars as pl
 from pyreqwest.client import SyncClientBuilder
-from shapely.geometry import Polygon, box, shape
+from shapely.geometry import shape
+from shapely.geometry.base import BaseGeometry
 
 from sar_toolbox.providers import cdse
 from sar_toolbox.s1grd.config import (
@@ -19,7 +20,12 @@ from sar_toolbox.s1grd.config import (
     mode_settings,
 )
 from sar_toolbox.utils.geometry import centre_lon_lat, unwrap_antimeridian
-from sar_toolbox.utils.results import BaseSearchResult, parse_bbox
+from sar_toolbox.utils.results import (
+    AoiInput,
+    BaseSearchResult,
+    query_geometry,
+    resolve_aoi,
+)
 from sar_toolbox.utils.variables import (
     REQUEST_DATE,
     SEARCH_AOIS,
@@ -41,7 +47,9 @@ SCHEMA = {
 }
 
 
-def odata_filter(settings: GrdSettings, aoi: Polygon, start: date, end: date) -> str:
+def odata_filter(
+    settings: GrdSettings, aoi: BaseGeometry, start: date, end: date
+) -> str:
     """Products of this type intersecting the AOI and starting between start and end (both inclusive, UTC)."""
     end_exclusive = end + timedelta(days=1)
     return (
@@ -99,7 +107,7 @@ class SearchResult(BaseSearchResult):
 
 
 def search(
-    bbox: str,
+    aoi: AoiInput,
     start: str,
     end: str,
     mode: str,
@@ -107,22 +115,31 @@ def search(
     location: str | None = None,
 ) -> SearchResult:
     """
-    Scenes of mode "iw" (IW GRDH) or "ew" (EW GRDM) intersecting bbox ("min_lon,min_lat,max_lon,max_lat") between
-    start and end (YYYY-MM-DD, inclusive), oldest first. Also saved as a CSV in S1_GRD_GRANULE_CSV_PATH, named for
-    the product type. Returns a SearchResult: the scenes (.scenes) and the search's settings.
+    Scenes of mode "iw" (IW GRDH) or "ew" (EW GRDM) intersecting aoi (a SEARCH_AOIS name, a bbox string or tuple,
+    or a shapely geometry in lon/lat) between start and end (YYYY-MM-DD, inclusive), oldest first. Also saved as a
+    CSV in S1_GRD_GRANULE_CSV_PATH, named for the product type; location labels its name (defaults to the AOI's
+    name, if given by name). Returns a SearchResult: the scenes (.scenes) and the search's settings.
     """
     settings = mode_settings(mode)
-    min_lon, min_lat, max_lon, max_lat = parse_bbox(bbox)
-    aoi = box(min_lon, min_lat, max_lon, max_lat)
+    aoi, name = resolve_aoi(aoi)
+    location = location or name
+    query = query_geometry(aoi)
 
     with SyncClientBuilder().timeout(timedelta(seconds=120)).build() as client:
         products = cdse.search_products(
             client,
             odata_filter(
-                settings, aoi, date.fromisoformat(start), date.fromisoformat(end)
+                settings, query, date.fromisoformat(start), date.fromisoformat(end)
             ),
         )
     products = dedupe_reprocessed(products)
+    if query is not aoi:
+        # Searched with a simpler shape around the AOI: drop scenes that touch only that shape
+        products = [
+            p
+            for p in products
+            if unwrap_antimeridian(shape(p["GeoFootprint"])).intersects(aoi)
+        ]
 
     df = pl.DataFrame([scene_row(p) for p in products], schema=SCHEMA).sort(
         "Product Start"
@@ -154,7 +171,7 @@ def search(
     )
     return SearchResult(
         scenes=df,
-        bbox=(min_lon, min_lat, max_lon, max_lat),
+        aoi=aoi,
         start=start,
         end=end,
         location=location,
@@ -210,13 +227,12 @@ def main() -> None:
         help="Optional location label added to the output filename. Defaults to the --aoi name if given.",
     )
     args = parser.parse_args()
-    bbox = SEARCH_AOIS[args.aoi]["bbox"] if args.aoi else args.bbox
 
     search(
-        bbox=bbox,
+        aoi=args.aoi or args.bbox,
         start=args.start,
         end=args.end,
         mode=args.mode,
         request_info=datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ"),
-        location=args.location or args.aoi,
+        location=args.location,
     )

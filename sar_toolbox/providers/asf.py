@@ -49,23 +49,32 @@ NEW_TOKEN_STEPS = (
 def search_granules(
     dataset: str,
     processing_level: str,
-    bbox: str,
+    bbox: str | None,
     start: str,
     end: str,
     data_maturity: str | None = None,
     out: str = ASF_OUT,
     url_base: str = ASF_API_BASE,
+    intersects_with: str | None = None,
 ) -> pl.DataFrame:
     """
-    Granules of one dataset and product type intersecting bbox ('min_lon,min_lat,max_lon,max_lat') between
-    start and end (YYYY-MM-DD). data_maturity is only sent when given (NISAR uses it; most datasets don't).
-    Results are read as CSV, so out must be "csv".
+    Granules of one dataset and product type intersecting bbox ('min_lon,min_lat,max_lon,max_lat'), or instead
+    the WKT geometry intersects_with (a point or polygon, counter-clockwise), between start and end
+    (YYYY-MM-DD). data_maturity is only sent when given (NISAR uses it; most datasets don't). Results are read
+    as CSV, so out must be "csv".
     """
+    if (bbox is None) == (intersects_with is None):
+        raise ValueError("give exactly one of bbox and intersects_with")
     params = {"dataset": dataset, "processingLevel": processing_level}
     if data_maturity is not None:
         params["dataMaturity"] = data_maturity
-    params |= {"bbox": bbox, "start": start, "end": end, "output": out}
-    return pl.read_csv(f"{url_base}?" + "&".join(f"{k}={v}" for k, v in params.items()))
+    params |= (
+        {"bbox": bbox} if bbox is not None else {"intersectsWith": intersects_with}
+    )
+    params |= {"start": start, "end": end, "output": out}
+    # WKT has spaces and parentheses, so values are URL-encoded (commas are kept as they are, as before)
+    query = urllib.parse.urlencode(params, safe=",")
+    return pl.read_csv(f"{url_base}?{query}")
 
 
 # DOWNLOADS

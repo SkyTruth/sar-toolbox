@@ -199,7 +199,7 @@ def main() -> None:
     )
 
     granules = search(
-        bbox=bbox_str,
+        aoi=args.aoi,
         start=args.start,
         end=args.end,
         processing_level=args.product,

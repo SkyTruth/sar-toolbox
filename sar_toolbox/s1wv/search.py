@@ -5,7 +5,8 @@ from datetime import UTC, date, datetime, timedelta
 import polars as pl
 import shapely
 from pyreqwest.client import SyncClientBuilder
-from shapely.geometry import Polygon, box, shape
+from shapely.geometry import shape
+from shapely.geometry.base import BaseGeometry
 
 from sar_toolbox.providers import cdse
 from sar_toolbox.s1wv.config import (
@@ -13,7 +14,12 @@ from sar_toolbox.s1wv.config import (
     S1WV_PRODUCT_TYPE,
 )
 from sar_toolbox.utils.geometry import centre_lon_lat, unwrap_antimeridian
-from sar_toolbox.utils.results import BaseSearchResult, parse_bbox
+from sar_toolbox.utils.results import (
+    AoiInput,
+    BaseSearchResult,
+    query_geometry,
+    resolve_aoi,
+)
 from sar_toolbox.utils.variables import (
     REQUEST_DATE,
     SEARCH_AOIS,
@@ -37,7 +43,7 @@ SCHEMA = {
 }
 
 
-def odata_filter(aoi: Polygon, start: date, end: date) -> str:
+def odata_filter(aoi: BaseGeometry, start: date, end: date) -> str:
     """WV SLC products intersecting the AOI and starting between start and end (both inclusive, UTC)."""
     end_exclusive = end + timedelta(days=1)
     return (
@@ -60,7 +66,7 @@ def dedupe_reprocessed(products: list[dict]) -> list[dict]:
     return list(latest.values())
 
 
-def vignette_rows(product: dict, aoi: Polygon) -> list[dict]:
+def vignette_rows(product: dict, aoi: BaseGeometry) -> list[dict]:
     """The product's vignettes that intersect the AOI. Footprint parts are in acquisition order, so a part's
     index is the vignette number s1wv.download uses to find its measurement file (and checks against the annotation)."""
     attrs = {a["Name"]: a["Value"] for a in product["Attributes"]}
@@ -102,24 +108,27 @@ class SearchResult(BaseSearchResult):
 
 
 def search(
-    bbox: str,
+    aoi: AoiInput,
     start: str,
     end: str,
     request_info: str = REQUEST_DATE,
     location: str | None = None,
 ) -> SearchResult:
     """
-    Sentinel-1 WV vignettes intersecting bbox ("min_lon,min_lat,max_lon,max_lat") in products starting between
-    start and end (YYYY-MM-DD, inclusive), one row per vignette, oldest first. Also saved as a CSV in
-    S1WV_GRANULE_CSV_PATH. Returns a SearchResult: the vignettes (.scenes) and the search's settings.
+    Sentinel-1 WV vignettes intersecting aoi (a SEARCH_AOIS name, a bbox string or tuple, or a shapely geometry in
+    lon/lat) in products starting between start and end (YYYY-MM-DD, inclusive), one row per vignette, oldest
+    first. Also saved as a CSV in S1WV_GRANULE_CSV_PATH; location labels its name (defaults to the AOI's name, if
+    given by name). Returns a SearchResult: the vignettes (.scenes) and the search's settings.
     """
-    min_lon, min_lat, max_lon, max_lat = parse_bbox(bbox)
-    aoi = box(min_lon, min_lat, max_lon, max_lat)
+    aoi, name = resolve_aoi(aoi)
+    location = location or name
 
     with SyncClientBuilder().timeout(timedelta(seconds=120)).build() as client:
         products = cdse.search_products(
             client,
-            odata_filter(aoi, date.fromisoformat(start), date.fromisoformat(end)),
+            odata_filter(
+                query_geometry(aoi), date.fromisoformat(start), date.fromisoformat(end)
+            ),
         )
     products = dedupe_reprocessed(products)
 
@@ -159,7 +168,7 @@ def search(
 
     return SearchResult(
         scenes=df,
-        bbox=(min_lon, min_lat, max_lon, max_lat),
+        aoi=aoi,
         start=start,
         end=end,
         location=location,
@@ -206,17 +215,15 @@ def main() -> None:
     )
 
     args = parser.parse_args()
-    bbox = SEARCH_AOIS[args.aoi]["bbox"] if args.aoi else args.bbox
-    location = args.location or args.aoi
 
     request_date = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
 
     search(
-        bbox=bbox,
+        aoi=args.aoi or args.bbox,
         start=args.start,
         end=args.end,
         request_info=request_date,
-        location=location,
+        location=args.location,
     )
 
 

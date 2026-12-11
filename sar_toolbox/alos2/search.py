@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime
 
 import polars as pl
 from pyreqwest.client import SyncClientBuilder
-from shapely.geometry import box, shape
+from shapely.geometry import shape
 
 from sar_toolbox.alos2.config import (
     ALOS2_GRANULE_CSV_PATH,
@@ -22,7 +22,7 @@ from sar_toolbox.alos2.config import (
     JAXA_L22_PREFIX,
 )
 from sar_toolbox.utils.geometry import unwrap_antimeridian
-from sar_toolbox.utils.results import BaseSearchResult, parse_bbox
+from sar_toolbox.utils.results import AoiInput, BaseSearchResult, resolve_aoi
 from sar_toolbox.utils.variables import (
     REQUEST_DATE,
     SEARCH_AOIS,
@@ -138,7 +138,7 @@ class SearchResult(BaseSearchResult):
 
 
 def search(
-    bbox: str,
+    aoi: AoiInput,
     start: str,
     end: str,
     modes: list[str] | None = None,
@@ -147,13 +147,15 @@ def search(
     workers: int = 16,
 ) -> SearchResult:
     """
-    PALSAR-2 ScanSAR L2.2 scenes in JAXA's public archive intersecting bbox ("min_lon,min_lat,max_lon,max_lat")
-    between start and end (YYYY-MM-DD, inclusive), oldest first, optionally only the given beam modes. Also
-    saved as a CSV in ALOS2_GRANULE_CSV_PATH. Returns a SearchResult: the scenes (.scenes) and the search's
+    PALSAR-2 ScanSAR L2.2 scenes in JAXA's public archive intersecting aoi (a SEARCH_AOIS name, a bbox string or
+    tuple, or a shapely geometry in lon/lat) between start and end (YYYY-MM-DD, inclusive), oldest first,
+    optionally only the given beam modes. Also saved as a CSV in ALOS2_GRANULE_CSV_PATH; location labels its name
+    (defaults to the AOI's name, if given by name). Returns a SearchResult: the scenes (.scenes) and the search's
     settings.
     """
-    min_lon, min_lat, max_lon, max_lat = parse_bbox(bbox)
-    aoi = box(min_lon, min_lat, max_lon, max_lat)
+    aoi, name = resolve_aoi(aoi)
+    location = location or name
+    _, min_lat, _, max_lat = aoi.bounds
     start_date, end_date = date.fromisoformat(start), date.fromisoformat(end)
 
     with SyncClientBuilder().build() as client:
@@ -225,7 +227,7 @@ def search(
 
     return SearchResult(
         scenes=df,
-        bbox=(min_lon, min_lat, max_lon, max_lat),
+        aoi=aoi,
         start=start,
         end=end,
         location=location,
@@ -279,18 +281,16 @@ def main() -> None:
     )
 
     args = parser.parse_args()
-    bbox = SEARCH_AOIS[args.aoi]["bbox"] if args.aoi else args.bbox
-    location = args.location or args.aoi
 
     request_date = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
 
     search(
-        bbox=bbox,
+        aoi=args.aoi or args.bbox,
         start=args.start,
         end=args.end,
         modes=args.mode,
         request_info=request_date,
-        location=location,
+        location=args.location,
     )
 
 

@@ -147,7 +147,7 @@ def main() -> None:
         parser.exit(1, f"{exc}\n")
 
     granules = search(
-        bbox=SEARCH_AOIS[args.aoi]["bbox"],
+        aoi=args.aoi,
         start=args.start,
         end=args.end,
         location=args.aoi,
