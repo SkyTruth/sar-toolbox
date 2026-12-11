@@ -65,8 +65,8 @@ def shown(path: Path) -> str:
 def make_env() -> None:
     if REPO_ROOT is None:
         print(
-            "skipped: .env (installed copy: put EARTHDATA_TOKEN / CDSE_USERNAME / CDSE_PASSWORD in a .env in the "
-            "folder you run commands from, or set them as environment variables)"
+            "skipped: .env (installed copy: put EARTHDATA_TOKEN, and CDSE_USERNAME / CDSE_PASSWORD if you'll use "
+            "--source cdse, in a .env in the folder you run commands from, or set them as environment variables)"
         )
         return
     env = REPO_ROOT / ".env"
@@ -74,7 +74,9 @@ def make_env() -> None:
         print("exists:  .env (left unchanged)")
     else:
         shutil.copy(REPO_ROOT / ".env.default", env)
-        print("created: .env (add your EARTHDATA_TOKEN and CDSE login)")
+        print(
+            "created: .env (add your EARTHDATA_TOKEN, and a CDSE login if you'll download S1 WV from CDSE)"
+        )
 
 
 def make_aois() -> None:

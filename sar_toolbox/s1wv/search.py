@@ -126,7 +126,8 @@ def search_vignettes(
     offline = df.filter(~pl.col("Online")).height
     if offline:
         print(
-            f"{offline} vignettes are in offline products and can't be downloaded until CDSE restores them"
+            f"{offline} vignettes are in products offline at CDSE: --source cdse can't download them until CDSE "
+            "restores them (ASF, the default, isn't affected)"
         )
     print(
         df.select(
