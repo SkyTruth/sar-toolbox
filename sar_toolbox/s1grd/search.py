@@ -6,7 +6,6 @@ product.
 import argparse
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
 
 import polars as pl
 from pyreqwest.client import SyncClientBuilder
@@ -14,6 +13,7 @@ from shapely.geometry import shape
 from shapely.geometry.base import BaseGeometry
 
 from sar_toolbox.providers import cdse
+from sar_toolbox.s1grd.annotation import measurement_polarization
 from sar_toolbox.s1grd.config import (
     MODES,
     S1_GRD_GRANULE_CSV_PATH,
@@ -28,6 +28,7 @@ from sar_toolbox.utils.results import (
     PolarizationInput,
     has_polarizations,
     normalize_polarizations,
+    polarizations_in,
     query_geometry,
     resolve_aoi,
 )
@@ -111,16 +112,26 @@ class SearchResult(BaseSearchResult):
     def acquisition_date(self) -> pl.Expr:
         return pl.col("Product Start").dt.date()
 
-    def download(self) -> list[Path]:
+    def download(self) -> "SearchResult":
         """
         Download each scene's measurement .tiff (~150-600 MB per polarization) and XMLs to the data folder: the
         result's polarizations (see filter), or all of each scene's. Needs CDSE_USERNAME and CDSE_PASSWORD;
-        offline scenes fail, so filter(pl.col("Online")) first. Returns the paths of the measurement files now
-        on disk (already there or just downloaded; failures are left out).
+        offline scenes fail, so filter(pl.col("Online")) first. Returns a new result whose .scenes has one column
+        per polarization ("VV File", "VH File", ...) holding each scene's measurement file (already there or
+        just downloaded; empty if it failed or the scene lacks that polarization), and .files lists them.
         """
-        return download_scenes(
+        pols = self.polarizations or polarizations_in(
+            self.scenes, self.polarization_choices
+        )
+        paths = download_scenes(
             self.scenes, list(self.polarizations) if self.polarizations else None
         )
+        # Each file is at <product>/measurement/<file>, and its name gives its polarization
+        files = {}
+        for path in paths:
+            pol = measurement_polarization(path.name)
+            files.setdefault((path.parent.parent.name,), {})[f"{pol} File"] = path
+        return self._with_files(files, [f"{p} File" for p in pols])
 
     @property
     def label(self) -> str:

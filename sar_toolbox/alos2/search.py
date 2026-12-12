@@ -5,7 +5,6 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from pathlib import Path
 
 import polars as pl
 from pyreqwest.client import SyncClientBuilder
@@ -19,10 +18,11 @@ from sar_toolbox.alos2.config import (
     ALOS2_ORBIT_REF,
     ALOS2_ORBIT_REF_DATE,
     ALOS2_ORBITS_PER_DAY,
+    ALOS2_TIF_PATH,
     JAXA_L22_BUCKET_URL,
     JAXA_L22_PREFIX,
 )
-from sar_toolbox.alos2.download import download_scenes
+from sar_toolbox.alos2.download import URL_COLUMNS, download_scenes, file_name
 from sar_toolbox.utils.geometry import unwrap_antimeridian
 from sar_toolbox.utils.results import (
     AoiInput,
@@ -149,16 +149,30 @@ class SearchResult(BaseSearchResult):
     def acquisition_date(self) -> pl.Expr:
         return pl.col("Acquisition Date")
 
-    def download(self, mask: bool = False) -> list[Path]:
+    def download(self, mask: bool = False) -> "SearchResult":
         """
         Download each scene's GeoTIFFs (~400 MB per polarization) to the data folder: the result's polarizations
         (see filter), or HH and HV where a scene has HV. mask=True also downloads each scene's layover/shadow
-        mask. No login needed. Returns the paths of the files now on disk (already there or just downloaded;
-        failures are left out).
+        mask. No login needed. Returns a new result whose .scenes has an "HH File" and "HV File" column (and
+        "MSK File" with mask) holding each scene's files (already there or just downloaded; empty if it failed
+        or the scene has no HV), and .files lists them.
         """
-        return download_scenes(
-            self.scenes, polarizations=self.polarizations or ("HH", "HV"), mask=mask
+        kinds = list(self.polarizations or ("HH", "HV")) + (["MSK"] if mask else [])
+        downloaded = set(
+            download_scenes(
+                self.scenes,
+                polarizations=self.polarizations or ("HH", "HV"),
+                mask=mask,
+            )
         )
+        files = {}
+        for row in self.scenes.iter_rows(named=True):
+            for kind in kinds:
+                url = row[URL_COLUMNS[kind]]
+                path = ALOS2_TIF_PATH / f"{file_name(url)}.tif" if url else None
+                if path in downloaded:
+                    files.setdefault((row["Granule Name"],), {})[f"{kind} File"] = path
+        return self._with_files(files, [f"{kind} File" for kind in kinds])
 
 
 def search(

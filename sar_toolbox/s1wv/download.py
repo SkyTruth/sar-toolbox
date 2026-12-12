@@ -207,6 +207,25 @@ def retry_hint(source: str, failures: list) -> str:
 def download_vignettes(
     granules: pl.DataFrame, source: str = S1WV_DEFAULT_SOURCE
 ) -> list[Path]:
+    """
+    Download each vignette (one row of a search CSV) from source. Returns the measurement files now on disk, in
+    the order requested; failed downloads are left out (and listed at the end of the printed output).
+    """
+    return [
+        path
+        for path in download_each_vignette(granules, source).values()
+        if path is not None
+    ]
+
+
+def download_each_vignette(
+    granules: pl.DataFrame, source: str = S1WV_DEFAULT_SOURCE
+) -> dict[tuple[str, int], Path | None]:
+    """
+    As download_vignettes, but keyed by (Granule Name, Vignette), with None for a vignette that failed. A
+    measurement file's name doesn't say which vignette it is, so this is how SearchResult.download() pairs each
+    file with its row.
+    """
     check_credentials(source)
     # Ensure no duplicates are included
     vignettes = granules.unique(
@@ -217,20 +236,22 @@ def download_vignettes(
     auth = (
         CdseAuth() if source == "cdse" else None
     )  # logs in at the first CDSE download
-    paths: list[Path] = []
+    paths: dict[tuple[str, int], Path | None] = {}
     failures: list[tuple[str, str]] = []
     with download_client(source) as client:
         for i, row in enumerate(vignettes.iter_rows(named=True), start=1):
+            key = (row["Granule Name"], row["Vignette"])
             label = f"{row['Granule Name']} vignette {row['Vignette']}"
             print(f"Downloading {i}/{vignettes.height} {label}")
             try:
                 product = open_product(source, client, row, auth)
-                paths.append(download_vignette(product, row))
+                paths[key] = download_vignette(product, row)
             except DOWNLOAD_ERRORS as exc:
                 print(f"  FAILED: {exc}")
                 failures.append((label, str(exc)))
+                paths[key] = None
 
-    print(f"\nDone. {len(paths)} downloaded, {len(failures)} failed.")
+    print(f"\nDone. {len(paths) - len(failures)} downloaded, {len(failures)} failed.")
     for label, err in failures:
         print(f"  {label}: {err}")
     print(retry_hint(source, failures), end="")

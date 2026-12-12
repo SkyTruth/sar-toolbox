@@ -163,7 +163,11 @@ Things to know:
   - `result.with_scenes(df)`: for anything else, do it to `result.scenes` with polars and pass the DataFrame back. Its rows must be scenes the result already has; extra columns (e.g. from a join) are kept.
 
   A narrowed result's summary says e.g. `2 of 4 scenes`. Only the search itself is saved as a CSV.
-- **Download** with `result.download()`: it downloads the result's scenes (and, for ALOS-2 and Sentinel-1 IW/EW, only its polarizations, if set) to the data folder, skipping files already there, and returns the paths of the files now on disk. Narrow the result first to download less, e.g. `result.filter(pl.col("Online")).head(1).download()`. Sensor options: `mask=True` for ALOS-2's layover/shadow masks, `source="cdse"` for Sentinel-1 WV. The `download_scenes` / `download_vignettes` functions still take a DataFrame (e.g. `result.scenes`) and also return paths.
+- **Download** with `result.download()`: it downloads the result's scenes (and, for ALOS-2 and Sentinel-1 IW/EW, only its polarizations, if set) to the data folder, skipping files already there, and returns a new result with the files attached:
+  - `.scenes` gains a column per polarization holding each scene's file path (`VV File`, `VH File`, … for Sentinel-1 IW/EW; `HH File`, `HV File`, and `MSK File` with `mask=True`, for ALOS-2), or a single `File` column (NISAR, Sentinel-1 WV). A cell is empty where the download failed or the scene doesn't have that polarization, so e.g. `.filter(pl.col("VH File").is_not_null())` keeps only the scenes that downloaded.
+  - `.files` lists every downloaded path, scene by scene, and the summary adds `Downloaded: N files`.
+
+  Because the paths are columns of `.scenes`, filtering a downloaded result keeps them lined up with their scenes (`filter(polarizations="VH")` also drops the other polarizations' columns). Narrow the result first to download less, e.g. `result.filter(pl.col("Online")).head(1).download()`. Sensor options: `mask=True` for ALOS-2's layover/shadow masks, `source="cdse"` for Sentinel-1 WV. The `download_scenes` / `download_vignettes` functions still take a DataFrame (e.g. `result.scenes`) and return a list of paths.
 - **Convert** functions take a crop `bbox` as a list of floats, `[min_lon, min_lat, max_lon, max_lat]`, and return the path of the GeoTIFF they wrote. An existing output is kept unless you pass `overwrite=True`.
 - **Data folder:** if you set it from a script instead of `.env`, do it before the first `sar_toolbox` import, since settings are read on import:
 
@@ -199,7 +203,7 @@ hh = convert_scene_to_geotiff(latest["URL"], bbox=crop, aoi_name=aoi)  # linear 
 hv = convert_scene_to_geotiff(latest["HV URL"], bbox=crop, aoi_name=aoi, db=True)
 ```
 
-To download whole scenes instead, use `dual_pol.download()` (add `mask=True` for the layover/shadow masks), which returns the downloaded files' paths. Then pass each path to `convert_scene_to_geotiff`.
+To download whole scenes instead, use `downloaded = dual_pol.download()` (add `mask=True` for the layover/shadow masks). Each scene's files are then in `downloaded.scenes` (`HH File`, `HV File`), and `downloaded.files` lists them all; pass each path to `convert_scene_to_geotiff`.
 
 ## NISAR: search, then crop or download
 
@@ -221,8 +225,8 @@ for url in descending.scenes["URL"]:
     convert_scene_to_geotiff(url, frequency="B", bbox=crop, aoi_name=aoi, db=True)
 
 # Or download whole .h5 files, then convert each one
-h5_files = descending.head(1).download()
-convert_scene_to_geotiff(h5_files[0], frequency="B")
+downloaded = descending.head(1).download()
+convert_scene_to_geotiff(downloaded.files[0], frequency="B")
 ```
 
 ## Sentinel-1 WV: search, download, convert
@@ -237,8 +241,8 @@ aoi = "s1wv-timor-sea-test-area"
 res = search(aoi, "2025-02-01", "2025-02-28")
 
 # One row per vignette; from ASF, or source="cdse" to use CDSE
-measurement_files = res.download()
-geotiffs = [convert_vignette_to_geotiff(f) for f in measurement_files]
+downloaded = res.download()
+geotiffs = [convert_vignette_to_geotiff(f) for f in downloaded.files]
 ```
 
 With `source="cdse"`, filter out vignettes in products CDSE lists as offline first (`res.filter(pl.col("Online"))`); they can't be downloaded from CDSE until it restores them.
@@ -257,11 +261,13 @@ aoi = "leaky-infrastructure-70111"
 res = search(aoi, "2026-10-01", "2026-10-12", mode="iw")
 online = res.filter(pl.col("Online"), polarizations="VH")
 
-measurement_files = online.head(1).download()  # VH only, from the filter
+downloaded = online.head(1).download()  # VH only, from the filter
+print(downloaded.scenes.select("Granule Name", "VH File"))
+
 crop = list(res.bbox)
 # Noise-removed sigma0; or quantity="gamma0" or "dn", db=True, speckle=SpeckleFilter("lee", 5)
 geotiffs = [
-    convert_scene_to_geotiff(f, bbox=crop, aoi_name=aoi) for f in measurement_files
+    convert_scene_to_geotiff(f, bbox=crop, aoi_name=aoi) for f in downloaded.files
 ]
 ```
 

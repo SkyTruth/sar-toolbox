@@ -67,6 +67,51 @@ class BaseSearchResult:
         """Each scene's acquisition date (UTC) as a polars Date expression; subclasses override."""
         raise NotImplementedError
 
+    # ---- Downloaded files: kept as columns of .scenes, so filtering keeps them lined up with their scenes ----
+
+    @property
+    def file_columns(self) -> list[str]:
+        """The .scenes columns download() added: "File", or one per polarization such as "VH File"."""
+        return [c for c in self.scenes.columns if c == "File" or c.endswith(" File")]
+
+    @property
+    def files(self) -> list[Path]:
+        """Every downloaded file of the result's scenes, scene by scene (empty until download())."""
+        cols = self.file_columns
+        if not cols:
+            return []
+        return [
+            Path(value)
+            for row in self.scenes.select(cols).iter_rows()
+            for value in row
+            if value is not None
+        ]
+
+    def _with_files(self, files: dict[tuple, dict[str, Path]], columns: list[str]):
+        """
+        A new result with columns added to .scenes holding each scene's downloaded file paths. files maps a
+        scene's key_columns values to {column: path}; scenes missing from it (a failed download), and columns a
+        scene has no file for, are left empty. Replaces file columns from an earlier download().
+        """
+        keys = list(self.key_columns)
+        table = pl.DataFrame(
+            [
+                dict(zip(keys, key))
+                | {c: str(paths[c]) if c in paths else None for c in columns}
+                for key, paths in files.items()
+            ],
+            schema={k: self.scenes.schema[k] for k in keys}
+            | {c: pl.String for c in columns},
+        )
+        scenes = self.scenes.drop(self.file_columns).join(
+            table, on=keys, how="left", maintain_order="left"
+        )
+        return replace(self, scenes=scenes)
+
+    def download(self):
+        """Download the result's scenes; each sensor's SearchResult defines it."""
+        raise NotImplementedError
+
     def __len__(self) -> int:
         return self.scenes.height
 
@@ -85,9 +130,16 @@ class BaseSearchResult:
         )
         pols = f", {'+'.join(self.polarizations)} only" if self.polarizations else ""
         saved = "Saved" if len(self) == self.n_found else "Full search saved"
+        n_files = len(self.files)
+        downloaded = (
+            f"  Downloaded: {n_files} file{'' if n_files == 1 else 's'}\n"
+            if self.file_columns
+            else ""
+        )
         return (
             f"{self.label} search: {count} {self.row_noun}{pols}, {self.start} to {self.end}\n"
             f"  AOI: {where}({shape}{bbox})\n"
+            f"{downloaded}"
             f"  {saved}: {self.csv_path}"
         )
 
@@ -135,6 +187,14 @@ class BaseSearchResult:
             if before.height and not scenes.height:
                 found = ", ".join(sorted(before["Polarization"].unique().drop_nulls()))
                 print(f"No scenes have {'+'.join(pols)} (these have: {found})")
+            # Downloaded files of the polarizations filtered out go too (e.g. "VV File" when keeping VH)
+            scenes = scenes.drop(
+                [
+                    f"{p} File"
+                    for p in self.polarization_choices
+                    if p not in pols and f"{p} File" in scenes.columns
+                ]
+            )
             changes["polarizations"] = pols
 
         if start is not None or end is not None:
@@ -214,6 +274,16 @@ def has_polarizations(pols: tuple[str, ...]) -> pl.Expr:
     """
     codes = pl.col("Polarization").str.extract_all(r"[HV]{2}")
     return pl.all_horizontal([codes.list.contains(p) for p in pols])
+
+
+def polarizations_in(scenes: pl.DataFrame, choices: tuple[str, ...]) -> list[str]:
+    """The polarizations any of scenes has (from its Polarization column), in the order of choices."""
+    present = set(
+        scenes.select(pl.col("Polarization").str.extract_all(r"[HV]{2}").explode())
+        .to_series()
+        .drop_nulls()
+    )
+    return [p for p in choices if p in present]
 
 
 def is_box(geom: BaseGeometry) -> bool:
