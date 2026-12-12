@@ -150,14 +150,19 @@ Things to know:
   - a bbox string, `"min_lon,min_lat,max_lon,max_lat"`, or a tuple or list of those four numbers
   - any [shapely](https://shapely.readthedocs.io/) geometry in longitude/latitude (EPSG:4326), e.g. a polygon from a GeoJSON (`gpd.read_file(path).to_crs(4326).union_all()`) or a point
 
-  Scenes are matched against the geometry itself, not just its bounding box. A very detailed geometry (over 200 vertices) is sent to the catalogue as its convex hull or bounding box, to keep the request short. Searches that have each scene's footprint (ALOS-2 and both Sentinel-1 searches) then drop scenes that miss the geometry itself, while NISAR's may keep a few that only touch the hull or box. `location=` puts a label in the CSV's name; it defaults to the AOI's name when the AOI is given by name.
+  Scenes are matched against the geometry itself, not just its bounding box. A very detailed geometry (over 200 vertices) is sent to the catalogue as its convex hull or bounding box, to keep the request short. Searches that have each scene's footprint (ALOS-2 and both Sentinel-1 searches) then drop scenes that miss the geometry itself, while NISAR's may keep a few that only touch the hull or box. `location=` puts a label in the CSV's name; it defaults to the AOI's name when the AOI is given by name. ALOS-2 and Sentinel-1 IW/EW searches also take `polarizations=` (e.g. `"VH"`, or `["VV", "VH"]`): only scenes with every one of them are kept, in both the result and the CSV.
 
   Each search returns a `SearchResult` (defined in its `search` module), which holds:
   - `.scenes`: the scenes found, as a [polars](https://docs.pola.rs/) DataFrame, one row per scene (per vignette for Sentinel-1 WV). It's the same table as the CSV.
   - `.aoi`: the AOI as a shapely geometry (a rectangle when given as a name or bbox), and `.bbox`: its bounds as a tuple, `(min_lon, min_lat, max_lon, max_lat)`. Convert functions crop to the bbox, so a polygon AOI is cropped to its bounding rectangle.
-  - `.start`, `.end`, `.location` and `.csv_path`: the rest of the search that found them, plus each sensor's own settings (`.mode` for `s1grd`, `.modes` for `alos2`, `.processing_level` for `nisar`).
+  - `.start`, `.end`, `.polarizations` (`None` for all), `.location` and `.csv_path`: the rest of the search that found them, plus each sensor's own settings (`.mode` for `s1grd`, `.modes` for `alos2`, `.processing_level` for `nisar`).
 
-  Printing a result shows a summary, and `len(result)` is the number of rows. The attributes can't be reassigned (e.g. `result.start = ...` raises an error), so the scenes always match the search recorded with them. To work with the scenes, use `result.scenes`, e.g. `result.scenes.filter(pl.col("Online"))`.
+  Printing a result shows a summary, and `len(result)` is the number of rows. The attributes can't be reassigned (e.g. `result.start = ...` raises an error), so the scenes always match the search recorded with them. To narrow a result, use its methods, which each return a new result with every attribute updated together (the original is unchanged):
+  - `result.filter(...)`: any polars expressions (e.g. `pl.col("Online")`), plus `polarizations=` (ALOS-2 and Sentinel-1 IW/EW; drops scenes without all of them) and `start=` / `end=` (a narrower date range). Filtering only narrows: asking for dates or polarizations outside the result's own raises an error, so search again for those.
+  - `result.head(n)`, `result.tail(n)` and `result.sort(...)` (arguments as in polars)
+  - `result.with_scenes(df)`: for anything else, do it to `result.scenes` with polars and pass the DataFrame back. Its rows must be scenes the result already has; extra columns (e.g. from a join) are kept.
+
+  A narrowed result's summary says e.g. `2 of 4 scenes`. Only the search itself is saved as a CSV.
 - **Convert** functions take a crop `bbox` as a list of floats, `[min_lon, min_lat, max_lon, max_lat]`, and return the path of the GeoTIFF they wrote. An existing output is kept unless you pass `overwrite=True`.
 - **Data folder:** if you set it from a script instead of `.env`, do it before the first `sar_toolbox` import, since settings are read on import:
 
@@ -182,18 +187,18 @@ aoi = "drc-test-area"
 res = search(aoi, "2024-01-01", "2024-06-30")
 print(res)  # summary: number of scenes, dates, AOI, where the CSV was saved
 
-# Dual-pol scenes only, oldest to newest
-dual_pol = res.scenes.filter(pl.col("Polarization") == "HH+HV").sort("Acquisition Date")
-print(dual_pol.select("Granule Name", "Acquisition Date", "Beam Mode"))
+# Dual-pol scenes only (those with HV), oldest to newest
+dual_pol = res.filter(polarizations=["HH", "HV"]).sort("Acquisition Date")
+print(dual_pol.scenes.select("Granule Name", "Acquisition Date", "Beam Mode"))
 
 crop = list(res.bbox)
-latest = dual_pol.row(-1, named=True)
+latest = dual_pol.scenes.row(-1, named=True)
 hh = convert_scene_to_geotiff(latest["URL"], bbox=crop, aoi_name=aoi)  # linear gamma0
 # gamma0 in dB
 hv = convert_scene_to_geotiff(latest["HV URL"], bbox=crop, aoi_name=aoi, db=True)
 ```
 
-To download whole scenes instead, use `download_scenes(dual_pol)` (add `mask=True` for the layover/shadow masks). Then pass each file name to `convert_scene_to_geotiff`, which looks it up in the data folder.
+To download whole scenes instead, use `download_scenes(dual_pol.scenes)` (add `mask=True` for the layover/shadow masks). Then pass each file name to `convert_scene_to_geotiff`, which looks it up in the data folder.
 
 ## NISAR: search, then crop or download
 
@@ -208,16 +213,16 @@ from sar_toolbox.nisar.search import search
 
 aoi = "wva-test-area"
 res = search(aoi, "2025-11-01", "2026-11-30", processing_level="GCOV")
-descending = res.scenes.filter(pl.col("Ascending or Descending?") == "DESCENDING")
+descending = res.filter(pl.col("Orbit Direction") == "DESCENDING")
 
 # Read just the AOI from each scene (frequency B is lower resolution and much smaller than A)
 crop = list(res.bbox)
-for url in descending["URL"]:
+for url in descending.scenes["URL"]:
     convert_scene_to_geotiff(url, frequency="B", bbox=crop, aoi_name=aoi, db=True)
 
 # Or download whole .h5 files, then convert by granule name (looked up in the data folder)
-download_scenes(descending.head(1))
-convert_scene_to_geotiff(descending["Granule Name"][0], frequency="B")
+download_scenes(descending.head(1).scenes)
+convert_scene_to_geotiff(descending.scenes["Granule Name"][0], frequency="B")
 ```
 
 ## Sentinel-1 WV: search, download, convert
@@ -237,7 +242,7 @@ measurement_files = download_vignettes(res.scenes)
 geotiffs = [convert_vignette_to_geotiff(f) for f in measurement_files]
 ```
 
-With `source="cdse"`, filter out vignettes in products CDSE lists as offline first (`res.scenes.filter(pl.col("Online"))`); they can't be downloaded from CDSE until it restores them.
+With `source="cdse"`, filter out vignettes in products CDSE lists as offline first (`res.filter(pl.col("Online"))`); they can't be downloaded from CDSE until it restores them.
 
 ## Sentinel-1 IW and EW GRD: search, download, convert
 
@@ -252,9 +257,9 @@ from sar_toolbox.s1grd.search import search
 
 aoi = "leaky-infrastructure-70111"
 res = search(aoi, "2026-10-01", "2026-10-12", mode="iw")
-online = res.scenes.filter(pl.col("Online"))
+online = res.filter(pl.col("Online"), polarizations="VH")
 
-measurement_files = download_scenes(online.head(1), polarizations=["VH"])
+measurement_files = download_scenes(online.head(1).scenes, polarizations=["VH"])
 crop = list(res.bbox)
 # Noise-removed sigma0; or quantity="gamma0" or "dn", db=True, speckle=SpeckleFilter("lee", 5)
 geotiffs = [
@@ -507,7 +512,7 @@ How the data is fetched: JAXA's L2.2 files are Cloud-Optimized GeoTIFFs (~400 MB
     ```bash
     uv run alos2-search --bbox 'MIN_LON,MIN_LAT,MAX_LON,MAX_LAT' --location LABEL --sd YYYY-MM-DD --ed YYYY-MM-DD
     ```
-    `--mode MODE [MODE ...]` limits the search to those beam modes.
+    `--mode MODE [MODE ...]` limits the search to those beam modes, and `--polarization HV` (or `--pol`) to dual-pol scenes.
 2. Download the PALSAR-2 scenes to `data/alos2_tif_scenes/`. Scenes already on disk are skipped.
     ```bash
     uv run alos2-download --granule-file GRANULE_LIST.csv
@@ -659,6 +664,7 @@ Only the search takes `--mode`. Its CSV is named for the product type (`S1_IW_GR
     ```bash
     uv run s1-grd-search --mode iw --bbox 'MIN_LON,MIN_LAT,MAX_LON,MAX_LAT' --location LABEL --sd YYYY-MM-DD --ed YYYY-MM-DD
     ```
+    `--polarization POL [POL ...]` (or `--pol`) keeps only scenes with all of those polarizations, e.g. `--pol VH`.
 2. Download the scenes to `data/s1_grd_safe_files/<product>/`, laid out like the product's `.SAFE`: each polarization's measurement `.tiff` plus its XMLs, and `manifest.safe`. Files already on disk are skipped.
     ```bash
     uv run s1-grd-download --granule-file GRANULE_LIST.csv

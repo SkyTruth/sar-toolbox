@@ -34,7 +34,7 @@ SCHEMA = {
     "Platform": pl.String,
     "Product Start": pl.Datetime("us", "UTC"),
     "Polarization": pl.String,
-    "Ascending or Descending?": pl.String,
+    "Orbit Direction": pl.String,
     "Relative Orbit": pl.Int32,
     "Online": pl.Boolean,
     "Center Lon": pl.Float64,
@@ -88,7 +88,7 @@ def vignette_rows(product: dict, aoi: BaseGeometry) -> list[dict]:
                     product["ContentDate"]["Start"]
                 ),
                 "Polarization": attrs.get("polarisationChannels"),
-                "Ascending or Descending?": attrs.get("orbitDirection"),
+                "Orbit Direction": attrs.get("orbitDirection"),
                 "Relative Orbit": attrs.get("relativeOrbitNumber"),
                 "Online": product["Online"],
                 "Center Lon": centre_lon,
@@ -105,6 +105,10 @@ class SearchResult(BaseSearchResult):
 
     label = "Sentinel-1 WV"
     row_noun = "vignettes"
+    key_columns = ("Granule Name", "Vignette")
+
+    def acquisition_date(self) -> pl.Expr:
+        return pl.col("Product Start").dt.date()
 
 
 def search(
@@ -173,6 +177,7 @@ def search(
         end=end,
         location=location,
         csv_path=csv_path,
+        n_found=df.height,
     )
 
 

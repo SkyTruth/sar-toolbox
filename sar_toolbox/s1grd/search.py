@@ -23,6 +23,9 @@ from sar_toolbox.utils.geometry import centre_lon_lat, unwrap_antimeridian
 from sar_toolbox.utils.results import (
     AoiInput,
     BaseSearchResult,
+    PolarizationInput,
+    has_polarizations,
+    normalize_polarizations,
     query_geometry,
     resolve_aoi,
 )
@@ -37,7 +40,7 @@ SCHEMA = {
     "Platform": pl.String,
     "Product Start": pl.Datetime("us", "UTC"),
     "Polarization": pl.String,
-    "Ascending or Descending?": pl.String,
+    "Orbit Direction": pl.String,
     "Relative Orbit": pl.Int32,
     "Online": pl.Boolean,
     "Size MB": pl.Float64,
@@ -85,7 +88,7 @@ def scene_row(product: dict) -> dict:
         "Platform": f"Sentinel-1{attrs.get('platformSerialIdentifier', '')}",
         "Product Start": datetime.fromisoformat(product["ContentDate"]["Start"]),
         "Polarization": attrs.get("polarisationChannels"),
-        "Ascending or Descending?": attrs.get("orbitDirection"),
+        "Orbit Direction": attrs.get("orbitDirection"),
         "Relative Orbit": attrs.get("relativeOrbitNumber"),
         "Online": product["Online"],
         "Size MB": round(product["ContentLength"] / 1e6, 1),
@@ -101,6 +104,11 @@ class SearchResult(BaseSearchResult):
 
     mode: str  # "iw" or "ew"
 
+    polarization_choices = ("VV", "VH", "HH", "HV")
+
+    def acquisition_date(self) -> pl.Expr:
+        return pl.col("Product Start").dt.date()
+
     @property
     def label(self) -> str:
         return mode_settings(self.mode).label
@@ -111,12 +119,14 @@ def search(
     start: str,
     end: str,
     mode: str,
+    polarizations: PolarizationInput | None = None,
     request_info: str = REQUEST_DATE,
     location: str | None = None,
 ) -> SearchResult:
     """
     Scenes of mode "iw" (IW GRDH) or "ew" (EW GRDM) intersecting aoi (a SEARCH_AOIS name, a bbox string or tuple,
-    or a shapely geometry in lon/lat) between start and end (YYYY-MM-DD, inclusive), oldest first. Also saved as a
+    or a shapely geometry in lon/lat) between start and end (YYYY-MM-DD, inclusive), oldest first, optionally
+    only scenes with every one of polarizations (e.g. "VH" or ["VV", "VH"]). Also saved as a
     CSV in S1_GRD_GRANULE_CSV_PATH, named for the product type; location labels its name (defaults to the AOI's
     name, if given by name). Returns a SearchResult: the scenes (.scenes) and the search's settings.
     """
@@ -144,6 +154,21 @@ def search(
     df = pl.DataFrame([scene_row(p) for p in products], schema=SCHEMA).sort(
         "Product Start"
     )
+    if polarizations is not None:
+        polarizations = normalize_polarizations(polarizations)
+        unknown = [
+            p for p in polarizations if p not in SearchResult.polarization_choices
+        ]
+        if unknown:
+            raise ValueError(
+                f"unknown polarization(s) {', '.join(unknown)}; choose from "
+                f"{', '.join(SearchResult.polarization_choices)}"
+            )
+        n_any = df.height
+        df = df.filter(has_polarizations(polarizations))
+        print(
+            f"{df.height} of {n_any} scenes have {'+'.join(polarizations)} (only those are kept)"
+        )
 
     location_part = f"_{location}" if location is not None else ""
     S1_GRD_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
@@ -164,7 +189,7 @@ def search(
             "Granule Name",
             "Product Start",
             "Polarization",
-            "Ascending or Descending?",
+            "Orbit Direction",
             "Relative Orbit",
             "Online",
         )
@@ -176,6 +201,8 @@ def search(
         end=end,
         location=location,
         csv_path=csv_path,
+        n_found=df.height,
+        polarizations=polarizations,
         mode=mode,
     )
 
@@ -222,6 +249,14 @@ def main() -> None:
         help="End Date: YYYY-MM-DD (inclusive)",
     )
     parser.add_argument(
+        "--polarization",
+        "--pol",
+        nargs="+",
+        type=str.upper,
+        choices=list(SearchResult.polarization_choices),
+        help="Only scenes with all of these polarizations (e.g. VH, or VV VH). Defaults to every scene.",
+    )
+    parser.add_argument(
         "--location",
         default=None,
         help="Optional location label added to the output filename. Defaults to the --aoi name if given.",
@@ -233,6 +268,11 @@ def main() -> None:
         start=args.start,
         end=args.end,
         mode=args.mode,
+        polarizations=args.polarization,
         request_info=datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ"),
         location=args.location,
     )
+
+
+if __name__ == "__main__":
+    main()

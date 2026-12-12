@@ -22,7 +22,14 @@ from sar_toolbox.alos2.config import (
     JAXA_L22_PREFIX,
 )
 from sar_toolbox.utils.geometry import unwrap_antimeridian
-from sar_toolbox.utils.results import AoiInput, BaseSearchResult, resolve_aoi
+from sar_toolbox.utils.results import (
+    AoiInput,
+    BaseSearchResult,
+    PolarizationInput,
+    has_polarizations,
+    normalize_polarizations,
+    resolve_aoi,
+)
 from sar_toolbox.utils.variables import (
     REQUEST_DATE,
     SEARCH_AOIS,
@@ -43,7 +50,7 @@ SCHEMA = {
     "Frame Number": pl.Int32,
     "Orbit": pl.Int32,
     "Acquisition Date": pl.Date,
-    "Ascending or Descending?": pl.String,
+    "Orbit Direction": pl.String,
     "Look Direction": pl.String,
     "Polarization": pl.String,
     "URL": pl.String,
@@ -82,7 +89,7 @@ def parse_scene_id(scene_id: str) -> dict | None:
         "Acquisition Date": date(
             2000 + int(yymmdd[:2]), int(yymmdd[2:4]), int(yymmdd[4:])
         ),
-        "Ascending or Descending?": "ASCENDING" if direction == "A" else "DESCENDING",
+        "Orbit Direction": "ASCENDING" if direction == "A" else "DESCENDING",
         "Look Direction": "RIGHT" if look == "R" else "LEFT",
         "Polarization": "HH" if mode in ALOS2_HH_ONLY_MODES else "HH+HV",
     }
@@ -135,6 +142,10 @@ class SearchResult(BaseSearchResult):
     modes: tuple[str, ...] | None  # beam modes searched (None: all)
 
     label = "ALOS-2 PALSAR-2 L2.2"
+    polarization_choices = ("HH", "HV")
+
+    def acquisition_date(self) -> pl.Expr:
+        return pl.col("Acquisition Date")
 
 
 def search(
@@ -142,6 +153,7 @@ def search(
     start: str,
     end: str,
     modes: list[str] | None = None,
+    polarizations: PolarizationInput | None = None,
     request_info: str = REQUEST_DATE,
     location: str | None = None,
     workers: int = 16,
@@ -149,7 +161,8 @@ def search(
     """
     PALSAR-2 ScanSAR L2.2 scenes in JAXA's public archive intersecting aoi (a SEARCH_AOIS name, a bbox string or
     tuple, or a shapely geometry in lon/lat) between start and end (YYYY-MM-DD, inclusive), oldest first,
-    optionally only the given beam modes. Also saved as a CSV in ALOS2_GRANULE_CSV_PATH; location labels its name
+    optionally only the given beam modes and only scenes with every one of polarizations ("HH" and/or "HV"; HV
+    means dual-pol scenes). Also saved as a CSV in ALOS2_GRANULE_CSV_PATH; location labels its name
     (defaults to the AOI's name, if given by name). Returns a SearchResult: the scenes (.scenes) and the search's
     settings.
     """
@@ -199,6 +212,21 @@ def search(
         if footprint.intersects(aoi)
     ]
     df = pl.DataFrame(rows, schema=SCHEMA).sort("Acquisition Date")
+    if polarizations is not None:
+        polarizations = normalize_polarizations(polarizations)
+        unknown = [
+            p for p in polarizations if p not in SearchResult.polarization_choices
+        ]
+        if unknown:
+            raise ValueError(
+                f"unknown polarization(s) {', '.join(unknown)}; choose from "
+                f"{', '.join(SearchResult.polarization_choices)}"
+            )
+        n_any = df.height
+        df = df.filter(has_polarizations(polarizations))
+        print(
+            f"{df.height} of {n_any} scenes have {'+'.join(polarizations)} (only those are kept)"
+        )
 
     location_part = f"_{location}" if location is not None else ""
     ALOS2_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
@@ -232,6 +260,8 @@ def search(
         end=end,
         location=location,
         csv_path=csv_path,
+        n_found=df.height,
+        polarizations=polarizations,
         modes=tuple(modes) if modes else None,
     )
 
@@ -275,6 +305,14 @@ def main() -> None:
         help=("End Date: YYYY-MM-DD"),
     )
     parser.add_argument(
+        "--polarization",
+        "--pol",
+        nargs="+",
+        type=str.upper,
+        choices=list(SearchResult.polarization_choices),
+        help="Only scenes with all of these polarizations (HV: dual-pol scenes only). Defaults to every scene.",
+    )
+    parser.add_argument(
         "--location",
         default=None,
         help="Optional location label added to the output filename. Defaults to the --aoi name if given.",
@@ -289,6 +327,7 @@ def main() -> None:
         start=args.start,
         end=args.end,
         modes=args.mode,
+        polarizations=args.polarization,
         request_info=request_date,
         location=args.location,
     )

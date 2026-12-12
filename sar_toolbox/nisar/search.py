@@ -2,6 +2,7 @@ import argparse
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+import polars as pl
 from shapely.geometry.polygon import orient
 
 from sar_toolbox.nisar.config import (
@@ -37,6 +38,10 @@ class SearchResult(BaseSearchResult):
     data_maturity: str
 
     row_noun = "granules"
+
+    def acquisition_date(self) -> pl.Expr:
+        # ASF's Start Time, e.g. 2026-09-29T00:45:42Z (its Acquisition Date column is empty for NISAR)
+        return pl.col("Start Time").str.slice(0, 10).str.to_date("%Y-%m-%d")
 
     @property
     def label(self) -> str:
@@ -82,6 +87,9 @@ def search(
         out=out,
         url_base=url_base,
     )
+    # Same name as the other sensors' tables (ASF calls it "Ascending or Descending?")
+    if "Ascending or Descending?" in df.columns:
+        df = df.rename({"Ascending or Descending?": "Orbit Direction"})
     location_part = f"_{location}" if location is not None else ""
     NISAR_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
     csv_path = (
@@ -109,6 +117,7 @@ def search(
         end=end,
         location=location,
         csv_path=csv_path,
+        n_found=df.height,
         dataset=dataset,
         processing_level=processing_level,
         data_maturity=data_maturity,

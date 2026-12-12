@@ -4,15 +4,17 @@ subclasses BaseSearchResult as SearchResult, adding its own search settings (e.g
 mode).
 
 Results are frozen: their attributes can't be reassigned, so the scenes always match the AOI, dates and settings
-recorded with them. A different date range or set of scenes comes from searching again (or, later, from methods
-that return a new result with every attribute updated together).
+recorded with them. Fewer scenes come from filter, head, tail and with_scenes, which return a new result with
+every attribute updated together; a wider date range or more polarizations come from searching again.
 
 Also the helpers every search uses to take its AOI: resolve_aoi turns a SEARCH_AOIS name, a bbox or a shapely
 geometry into one geometry, and query_geometry makes a version of it simple enough to send to a catalogue.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import date
 from pathlib import Path
+from typing import ClassVar
 
 import polars as pl
 import shapely
@@ -27,6 +29,8 @@ MAX_QUERY_VERTICES = 200
 
 # What search() accepts as an AOI
 AoiInput = str | tuple[float, ...] | list[float] | BaseGeometry
+# What search() and filter() accept as polarizations: one ("VH") or several (["VV", "VH"])
+PolarizationInput = str | list[str] | tuple[str, ...]
 
 
 # eq=False: the generated __eq__ would compare DataFrames with ==, which is element-wise in polars, not a bool.
@@ -34,22 +38,34 @@ AoiInput = str | tuple[float, ...] | list[float] | BaseGeometry
 # kw_only=True: subclasses can add fields without defaults after the base's.
 @dataclass(frozen=True, eq=False, repr=False, kw_only=True)
 class BaseSearchResult:
-    # One row per scene (per vignette for S1 WV): the same table saved to csv_path
+    # One row per scene (per vignette for S1 WV); the search's own result is the table saved to csv_path
     scenes: pl.DataFrame
     aoi: BaseGeometry  # the area searched, in lon/lat (a box for a bbox or a SEARCH_AOIS name)
-    start: str  # YYYY-MM-DD
-    end: str  # YYYY-MM-DD
+    start: str  # YYYY-MM-DD; filter(start=...) can move it later
+    end: str  # YYYY-MM-DD; filter(end=...) can move it earlier
     location: str | None  # AOI name or location label, if one was given
-    csv_path: Path  # the search's saved CSV
+    csv_path: Path  # the search's saved CSV (every scene the search found; filtered results aren't saved)
+    n_found: int  # scenes the search found (the CSV's rows), so a filtered result can say "2 of 4"
+    polarizations: tuple[str, ...] | None = (
+        None  # only these (every scene has all of them); None: all
+    )
 
-    # Shown in the summary; subclasses override
-    label = "SAR"
+    # Subclasses override:
+    label = "SAR"  # shown in the summary
     row_noun = "scenes"
+    key_columns: ClassVar[tuple[str, ...]] = ("Granule Name",)  # identify a row
+    polarization_choices: ClassVar[tuple[str, ...] | None] = (
+        None  # None: filtering by polarization isn't supported
+    )
 
     @property
     def bbox(self) -> tuple[float, float, float, float]:
         """The AOI's bounds, (min_lon, min_lat, max_lon, max_lat): what convert crops to."""
         return self.aoi.bounds
+
+    def acquisition_date(self) -> pl.Expr:
+        """Each scene's acquisition date (UTC) as a polars Date expression; subclasses override."""
+        raise NotImplementedError
 
     def __len__(self) -> int:
         return self.scenes.height
@@ -62,17 +78,142 @@ class BaseSearchResult:
             if is_box(self.aoi)
             else f"{self.aoi.geom_type}, {shapely.get_num_coordinates(self.aoi)} vertices, bounds "
         )
-        return (
-            f"{self.label} search: {len(self)} {self.row_noun}, {self.start} to {self.end}\n"
-            f"  AOI: {where}({shape}{bbox})\n"
-            f"  Saved: {self.csv_path}"
+        count = (
+            f"{len(self)}"
+            if len(self) == self.n_found
+            else f"{len(self)} of {self.n_found}"
         )
+        pols = f", {'+'.join(self.polarizations)} only" if self.polarizations else ""
+        saved = "Saved" if len(self) == self.n_found else "Full search saved"
+        return (
+            f"{self.label} search: {count} {self.row_noun}{pols}, {self.start} to {self.end}\n"
+            f"  AOI: {where}({shape}{bbox})\n"
+            f"  {saved}: {self.csv_path}"
+        )
+
+    # ---- Narrowing: each returns a new result, with every attribute updated together ----
+
+    def filter(
+        self,
+        *predicates: pl.Expr,
+        polarizations: PolarizationInput | None = None,
+        start: str | None = None,
+        end: str | None = None,
+    ):
+        """
+        A new result with fewer scenes:
+        - predicates: polars expressions, as in DataFrame.filter, e.g. pl.col("Online")
+        - polarizations: only these (e.g. "VH" or ["VV", "VH"]); scenes without all of them are dropped. Must
+          be among the result's current polarizations, if it already has some.
+        - start, end (YYYY-MM-DD, inclusive): a narrower date range, within the current one
+        filter only ever narrows: for more scenes, polarizations or dates, search again.
+        """
+        scenes = self.scenes.filter(*predicates) if predicates else self.scenes
+        changes = {}
+
+        if polarizations is not None:
+            pols = normalize_polarizations(polarizations)
+            if self.polarization_choices is None:
+                raise ValueError(
+                    f"{self.label} results can't be filtered by polarization"
+                )
+            unknown = [p for p in pols if p not in self.polarization_choices]
+            if unknown:
+                raise ValueError(
+                    f"unknown polarization(s) {', '.join(unknown)}; choose from "
+                    f"{', '.join(self.polarization_choices)}"
+                )
+            if self.polarizations is not None:
+                removed = [p for p in pols if p not in self.polarizations]
+                if removed:
+                    raise ValueError(
+                        f"this result only has {', '.join(self.polarizations)}, so it can't be filtered to "
+                        f"{', '.join(removed)}; search again for other polarizations"
+                    )
+            before = scenes
+            scenes = scenes.filter(has_polarizations(pols))
+            if before.height and not scenes.height:
+                found = ", ".join(sorted(before["Polarization"].unique().drop_nulls()))
+                print(f"No scenes have {'+'.join(pols)} (these have: {found})")
+            changes["polarizations"] = pols
+
+        if start is not None or end is not None:
+            new_start, new_end = start or self.start, end or self.end
+            for value in (new_start, new_end):
+                date.fromisoformat(value)  # raises ValueError if not YYYY-MM-DD
+            if not self.start <= new_start <= new_end <= self.end:
+                raise ValueError(
+                    f"{new_start} to {new_end} isn't within this result's {self.start} to {self.end}; filter "
+                    "only narrows the dates (search again for a wider range)"
+                )
+            day = self.acquisition_date()
+            scenes = scenes.filter(
+                day.is_between(
+                    date.fromisoformat(new_start), date.fromisoformat(new_end)
+                )
+            )
+            changes |= {"start": new_start, "end": new_end}
+
+        return replace(self, scenes=scenes, **changes)
+
+    def head(self, n: int = 5):
+        """A new result with the first n scenes."""
+        return replace(self, scenes=self.scenes.head(n))
+
+    def tail(self, n: int = 5):
+        """A new result with the last n scenes."""
+        return replace(self, scenes=self.scenes.tail(n))
+
+    def sort(self, *by, **kwargs):
+        """A new result with the scenes reordered; arguments as in DataFrame.sort, e.g. sort("Product Start")."""
+        return replace(self, scenes=self.scenes.sort(*by, **kwargs))
+
+    def with_scenes(self, scenes: pl.DataFrame):
+        """
+        A new result holding scenes: any DataFrame made from this result's .scenes (e.g. joined or reshaped
+        with polars). Its rows must all be scenes this result already has, identified by key_columns; extra
+        columns are kept.
+        """
+        missing_cols = [c for c in self.key_columns if c not in scenes.columns]
+        if missing_cols:
+            raise ValueError(f"scenes needs the column(s) {', '.join(missing_cols)}")
+        keys = list(self.key_columns)
+        unknown = (
+            scenes.select(keys)
+            .unique()
+            .join(self.scenes.select(keys).unique(), on=keys, how="anti")
+        )
+        if unknown.height:
+            raise ValueError(
+                f"{unknown.height} row(s) aren't scenes in this result, e.g. "
+                f"{unknown.row(0, named=True)}; with_scenes only takes rows from this result"
+            )
+        return replace(self, scenes=scenes)
 
 
 def parse_bbox(bbox: str) -> tuple[float, float, float, float]:
     """'min_lon,min_lat,max_lon,max_lat' as a tuple of floats."""
     min_lon, min_lat, max_lon, max_lat = (float(v) for v in bbox.split(","))
     return min_lon, min_lat, max_lon, max_lat
+
+
+def normalize_polarizations(polarizations: PolarizationInput) -> tuple[str, ...]:
+    """'vh' or ['VV', 'vh'] as ('VH',) or ('VV', 'VH'), upper case, without repeats."""
+    if isinstance(polarizations, str):
+        polarizations = [polarizations]
+    pols = tuple(dict.fromkeys(p.strip().upper() for p in polarizations))
+    if not pols:
+        raise ValueError("give at least one polarization")
+    return pols
+
+
+def has_polarizations(pols: tuple[str, ...]) -> pl.Expr:
+    """
+    True for scenes whose Polarization column lists every one of pols. The column is the catalogue's own text,
+    e.g. "VV&VH" (CDSE) or "HH+HV" (ALOS-2), so it's split into its two-letter codes first.
+    """
+    codes = pl.col("Polarization").str.extract_all(r"[HV]{2}")
+    return pl.all_horizontal([codes.list.contains(p) for p in pols])
 
 
 def is_box(geom: BaseGeometry) -> bool:
