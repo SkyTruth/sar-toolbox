@@ -52,7 +52,12 @@ def download_scene(client, granule_name: str, download_url: str) -> Path:
     return outfile_path
 
 
-def download_scenes(granules: pl.DataFrame):
+def download_scenes(granules: pl.DataFrame) -> list[Path]:
+    """
+    Download each granule's .h5 (from its URL column) to NISAR_H5_PATH, skipping those already there. Returns
+    the path of every requested .h5 now on disk, in the order requested; failed downloads are left out (and
+    listed at the end of the printed output).
+    """
     if not EARTHDATA_TOKEN:
         raise RuntimeError("EARTHDATA_TOKEN is not set; add it to .env")
 
@@ -91,6 +96,13 @@ def download_scenes(granules: pl.DataFrame):
     )
     for granule_name, err in failures:
         print(f"  {granule_name}: {err}")
+
+    failed = {granule_name for granule_name, _ in failures}
+    return [
+        NISAR_H5_PATH / f"{granule_name}.h5"
+        for granule_name in scene_ids["Granule Name"]
+        if granule_name not in failed
+    ]
 
 
 def main() -> None:

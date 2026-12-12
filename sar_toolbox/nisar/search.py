@@ -1,6 +1,7 @@
 import argparse
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
 import polars as pl
 from shapely.geometry.polygon import orient
@@ -11,6 +12,7 @@ from sar_toolbox.nisar.config import (
     NISAR_DEFAULT_PROCESSING_LEVEL,
     NISAR_GRANULE_CSV_PATH,
 )
+from sar_toolbox.nisar.download import download_scenes
 from sar_toolbox.providers import asf
 from sar_toolbox.providers.asf import (
     ASF_API_BASE,
@@ -42,6 +44,13 @@ class SearchResult(BaseSearchResult):
     def acquisition_date(self) -> pl.Expr:
         # ASF's Start Time, e.g. 2026-09-29T00:45:42Z (its Acquisition Date column is empty for NISAR)
         return pl.col("Start Time").str.slice(0, 10).str.to_date("%Y-%m-%d")
+
+    def download(self) -> list[Path]:
+        """
+        Download every granule's whole .h5 (several GB each) to the data folder; needs EARTHDATA_TOKEN. Returns
+        the paths of the .h5 files now on disk (already there or just downloaded; failures are left out).
+        """
+        return download_scenes(self.scenes)
 
     @property
     def label(self) -> str:

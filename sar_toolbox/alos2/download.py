@@ -62,7 +62,12 @@ def download_scenes(
     granules: pl.DataFrame,
     polarizations: list[str] = ("HH", "HV"),
     mask: bool = False,
-):
+) -> list[Path]:
+    """
+    Download each scene's polarization files (HH-only scenes have no HV), plus its layover/shadow mask if mask,
+    to ALOS2_TIF_PATH, skipping those already there. Returns the path of every requested file now on disk, in
+    the order requested; failed downloads are left out (and listed at the end of the printed output).
+    """
     # Ensure no duplicates are included
     scenes = granules.unique(subset="Granule Name", keep="first", maintain_order=True)
 
@@ -103,6 +108,13 @@ def download_scenes(
     )
     for granule_name, err in failures:
         print(f"  {granule_name}: {err}")
+
+    failed = {granule_name for granule_name, _ in failures}
+    return [
+        ALOS2_TIF_PATH / f"{granule_name}.tif"
+        for granule_name, _ in downloads
+        if granule_name not in failed
+    ]
 
 
 def main() -> None:

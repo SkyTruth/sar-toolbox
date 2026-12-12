@@ -5,6 +5,7 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 import polars as pl
 from pyreqwest.client import SyncClientBuilder
@@ -21,6 +22,7 @@ from sar_toolbox.alos2.config import (
     JAXA_L22_BUCKET_URL,
     JAXA_L22_PREFIX,
 )
+from sar_toolbox.alos2.download import download_scenes
 from sar_toolbox.utils.geometry import unwrap_antimeridian
 from sar_toolbox.utils.results import (
     AoiInput,
@@ -146,6 +148,17 @@ class SearchResult(BaseSearchResult):
 
     def acquisition_date(self) -> pl.Expr:
         return pl.col("Acquisition Date")
+
+    def download(self, mask: bool = False) -> list[Path]:
+        """
+        Download each scene's GeoTIFFs (~400 MB per polarization) to the data folder: the result's polarizations
+        (see filter), or HH and HV where a scene has HV. mask=True also downloads each scene's layover/shadow
+        mask. No login needed. Returns the paths of the files now on disk (already there or just downloaded;
+        failures are left out).
+        """
+        return download_scenes(
+            self.scenes, polarizations=self.polarizations or ("HH", "HV"), mask=mask
+        )
 
 
 def search(

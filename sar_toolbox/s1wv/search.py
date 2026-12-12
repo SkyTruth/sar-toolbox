@@ -1,6 +1,7 @@
 import argparse
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import polars as pl
 import shapely
@@ -10,9 +11,11 @@ from shapely.geometry.base import BaseGeometry
 
 from sar_toolbox.providers import cdse
 from sar_toolbox.s1wv.config import (
+    S1WV_DEFAULT_SOURCE,
     S1WV_GRANULE_CSV_PATH,
     S1WV_PRODUCT_TYPE,
 )
+from sar_toolbox.s1wv.download import download_vignettes
 from sar_toolbox.utils.geometry import centre_lon_lat, unwrap_antimeridian
 from sar_toolbox.utils.results import (
     AoiInput,
@@ -109,6 +112,15 @@ class SearchResult(BaseSearchResult):
 
     def acquisition_date(self) -> pl.Expr:
         return pl.col("Product Start").dt.date()
+
+    def download(self, source: str = S1WV_DEFAULT_SOURCE) -> list[Path]:
+        """
+        Download each vignette's measurement .tiff and XMLs (~100 MB) to the data folder, from ASF (source="asf",
+        the default; needs EARTHDATA_TOKEN) or CDSE (source="cdse"; needs CDSE_USERNAME and CDSE_PASSWORD, and
+        can't download vignettes whose product is offline, so filter(pl.col("Online")) first). Returns the paths
+        of the measurement files now on disk (already there or just downloaded; failures are left out).
+        """
+        return download_vignettes(self.scenes, source=source)
 
 
 def search(

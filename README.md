@@ -163,6 +163,7 @@ Things to know:
   - `result.with_scenes(df)`: for anything else, do it to `result.scenes` with polars and pass the DataFrame back. Its rows must be scenes the result already has; extra columns (e.g. from a join) are kept.
 
   A narrowed result's summary says e.g. `2 of 4 scenes`. Only the search itself is saved as a CSV.
+- **Download** with `result.download()`: it downloads the result's scenes (and, for ALOS-2 and Sentinel-1 IW/EW, only its polarizations, if set) to the data folder, skipping files already there, and returns the paths of the files now on disk. Narrow the result first to download less, e.g. `result.filter(pl.col("Online")).head(1).download()`. Sensor options: `mask=True` for ALOS-2's layover/shadow masks, `source="cdse"` for Sentinel-1 WV. The `download_scenes` / `download_vignettes` functions still take a DataFrame (e.g. `result.scenes`) and also return paths.
 - **Convert** functions take a crop `bbox` as a list of floats, `[min_lon, min_lat, max_lon, max_lat]`, and return the path of the GeoTIFF they wrote. An existing output is kept unless you pass `overwrite=True`.
 - **Data folder:** if you set it from a script instead of `.env`, do it before the first `sar_toolbox` import, since settings are read on import:
 
@@ -198,7 +199,7 @@ hh = convert_scene_to_geotiff(latest["URL"], bbox=crop, aoi_name=aoi)  # linear 
 hv = convert_scene_to_geotiff(latest["HV URL"], bbox=crop, aoi_name=aoi, db=True)
 ```
 
-To download whole scenes instead, use `download_scenes(dual_pol.scenes)` (add `mask=True` for the layover/shadow masks). Then pass each file name to `convert_scene_to_geotiff`, which looks it up in the data folder.
+To download whole scenes instead, use `dual_pol.download()` (add `mask=True` for the layover/shadow masks), which returns the downloaded files' paths. Then pass each path to `convert_scene_to_geotiff`.
 
 ## NISAR: search, then crop or download
 
@@ -208,7 +209,6 @@ Needs `EARTHDATA_TOKEN`. As with ALOS-2, a URL plus a crop reads only the AOI ov
 import polars as pl
 
 from sar_toolbox.nisar.convert import convert_scene_to_geotiff
-from sar_toolbox.nisar.download import download_scenes
 from sar_toolbox.nisar.search import search
 
 aoi = "wva-test-area"
@@ -220,9 +220,9 @@ crop = list(res.bbox)
 for url in descending.scenes["URL"]:
     convert_scene_to_geotiff(url, frequency="B", bbox=crop, aoi_name=aoi, db=True)
 
-# Or download whole .h5 files, then convert by granule name (looked up in the data folder)
-download_scenes(descending.head(1).scenes)
-convert_scene_to_geotiff(descending.scenes["Granule Name"][0], frequency="B")
+# Or download whole .h5 files, then convert each one
+h5_files = descending.head(1).download()
+convert_scene_to_geotiff(h5_files[0], frequency="B")
 ```
 
 ## Sentinel-1 WV: search, download, convert
@@ -231,14 +231,13 @@ Searching needs no login; downloading needs `EARTHDATA_TOKEN` (from ASF, the def
 
 ```python
 from sar_toolbox.s1wv.convert import convert_vignette_to_geotiff
-from sar_toolbox.s1wv.download import download_vignettes
 from sar_toolbox.s1wv.search import search
 
 aoi = "s1wv-timor-sea-test-area"
 res = search(aoi, "2025-02-01", "2025-02-28")
 
 # One row per vignette; from ASF, or source="cdse" to use CDSE
-measurement_files = download_vignettes(res.scenes)
+measurement_files = res.download()
 geotiffs = [convert_vignette_to_geotiff(f) for f in measurement_files]
 ```
 
@@ -252,14 +251,13 @@ Same login as WV. Each polarization is its own measurement file (~430–590 MB f
 import polars as pl
 
 from sar_toolbox.s1grd.convert import convert_scene_to_geotiff
-from sar_toolbox.s1grd.download import download_scenes
 from sar_toolbox.s1grd.search import search
 
 aoi = "leaky-infrastructure-70111"
 res = search(aoi, "2026-10-01", "2026-10-12", mode="iw")
 online = res.filter(pl.col("Online"), polarizations="VH")
 
-measurement_files = download_scenes(online.head(1).scenes, polarizations=["VH"])
+measurement_files = online.head(1).download()  # VH only, from the filter
 crop = list(res.bbox)
 # Noise-removed sigma0; or quantity="gamma0" or "dn", db=True, speckle=SpeckleFilter("lee", 5)
 geotiffs = [

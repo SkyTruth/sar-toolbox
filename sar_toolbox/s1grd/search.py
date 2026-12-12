@@ -6,6 +6,7 @@ product.
 import argparse
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import polars as pl
 from pyreqwest.client import SyncClientBuilder
@@ -19,6 +20,7 @@ from sar_toolbox.s1grd.config import (
     GrdSettings,
     mode_settings,
 )
+from sar_toolbox.s1grd.download import download_scenes
 from sar_toolbox.utils.geometry import centre_lon_lat, unwrap_antimeridian
 from sar_toolbox.utils.results import (
     AoiInput,
@@ -108,6 +110,17 @@ class SearchResult(BaseSearchResult):
 
     def acquisition_date(self) -> pl.Expr:
         return pl.col("Product Start").dt.date()
+
+    def download(self) -> list[Path]:
+        """
+        Download each scene's measurement .tiff (~150-600 MB per polarization) and XMLs to the data folder: the
+        result's polarizations (see filter), or all of each scene's. Needs CDSE_USERNAME and CDSE_PASSWORD;
+        offline scenes fail, so filter(pl.col("Online")) first. Returns the paths of the measurement files now
+        on disk (already there or just downloaded; failures are left out).
+        """
+        return download_scenes(
+            self.scenes, list(self.polarizations) if self.polarizations else None
+        )
 
     @property
     def label(self) -> str:
