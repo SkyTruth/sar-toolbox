@@ -14,7 +14,8 @@ import polars as pl
 from pyreqwest.exceptions import RequestError
 
 from sar_toolbox.providers import asf, cdse
-from sar_toolbox.providers.cdse import CdseAuth
+from sar_toolbox.providers.asf import ASF_DEFAULT_DOWNLOADS
+from sar_toolbox.providers.cdse import CDSE_MAX_DOWNLOADS, CdseAuth
 from sar_toolbox.s1wv.annotation import read_annotation
 from sar_toolbox.s1wv.config import (
     S1WV_DEFAULT_SOURCE,
@@ -24,6 +25,7 @@ from sar_toolbox.s1wv.config import (
     S1WV_SOURCES,
 )
 from sar_toolbox.utils.geometry import haversine_km
+from sar_toolbox.utils.parallel import run_parallel
 
 # Failures that skip a vignette rather than stopping the run
 DOWNLOAD_ERRORS = (
@@ -204,52 +206,82 @@ def retry_hint(source: str, failures: list) -> str:
     )
 
 
+def default_workers(source: str) -> int:
+    """
+    Vignettes downloaded in parallel by default: ASF_DEFAULT_DOWNLOADS from ASF (which publishes no limit), or
+    CDSE_MAX_DOWNLOADS from CDSE (its per-user limit).
+    """
+    return ASF_DEFAULT_DOWNLOADS if source == "asf" else CDSE_MAX_DOWNLOADS
+
+
+def download_one(source: str, tokens: dict | None, row: dict) -> Path:
+    """
+    One vignette, with its own HTTP client: what each worker process runs. CDSE workers reuse the main process's
+    login (tokens) and only ever refresh it, so CDSE sees one login per run.
+    """
+    auth = CdseAuth.from_state(tokens) if tokens else None
+    with download_client(source) as client:
+        return download_vignette(open_product(source, client, row, auth), row)
+
+
 def download_vignettes(
-    granules: pl.DataFrame, source: str = S1WV_DEFAULT_SOURCE
+    granules: pl.DataFrame,
+    source: str = S1WV_DEFAULT_SOURCE,
+    workers: int | None = None,
 ) -> list[Path]:
     """
-    Download each vignette (one row of a search CSV) from source. Returns the measurement files now on disk, in
+    Download each vignette (one row of a search CSV) from source, up to `workers` at a time (default: 8 from
+    ASF, 4 from CDSE, which allows at most 4) with a progress bar. Returns the measurement files now on disk, in
     the order requested; failed downloads are left out (and listed at the end of the printed output).
     """
     return [
         path
-        for path in download_each_vignette(granules, source).values()
+        for path in download_each_vignette(granules, source, workers).values()
         if path is not None
     ]
 
 
 def download_each_vignette(
-    granules: pl.DataFrame, source: str = S1WV_DEFAULT_SOURCE
+    granules: pl.DataFrame,
+    source: str = S1WV_DEFAULT_SOURCE,
+    workers: int | None = None,
 ) -> dict[tuple[str, int], Path | None]:
     """
     As download_vignettes, but keyed by (Granule Name, Vignette), with None for a vignette that failed. A
     measurement file's name doesn't say which vignette it is, so this is how SearchResult.download() pairs each
     file with its row.
     """
+    if source not in S1WV_SOURCES:
+        raise ValueError(f"source must be one of {S1WV_SOURCES}, not {source!r}")
+    workers = workers or default_workers(source)
+    if source == "cdse" and workers > CDSE_MAX_DOWNLOADS:
+        raise ValueError(
+            f"workers can be at most {CDSE_MAX_DOWNLOADS} with source='cdse' (CDSE's per-user download limit)"
+        )
     check_credentials(source)
     # Ensure no duplicates are included
     vignettes = granules.unique(
         subset=["Granule Name", "Vignette"], keep="first", maintain_order=True
     )
     print(f"{vignettes.height} vignettes requested (from {source.upper()})")
+    if vignettes.is_empty():
+        return {}
 
-    auth = (
-        CdseAuth() if source == "cdse" else None
-    )  # logs in at the first CDSE download
-    paths: dict[tuple[str, int], Path | None] = {}
-    failures: list[tuple[str, str]] = []
-    with download_client(source) as client:
-        for i, row in enumerate(vignettes.iter_rows(named=True), start=1):
-            key = (row["Granule Name"], row["Vignette"])
-            label = f"{row['Granule Name']} vignette {row['Vignette']}"
-            print(f"Downloading {i}/{vignettes.height} {label}")
-            try:
-                product = open_product(source, client, row, auth)
-                paths[key] = download_vignette(product, row)
-            except DOWNLOAD_ERRORS as exc:
-                print(f"  FAILED: {exc}")
-                failures.append((label, str(exc)))
-                paths[key] = None
+    # CDSE: log in once here (fails fast on bad credentials) and hand the tokens to the workers
+    tokens = CdseAuth().state() if source == "cdse" else None
+    paths, failures = run_parallel(
+        download_one,
+        {
+            (row["Granule Name"], row["Vignette"]): (
+                f"{row['Granule Name']} vignette {row['Vignette']}",
+                (source, tokens, row),
+            )
+            for row in vignettes.iter_rows(named=True)
+        },
+        workers,
+        DOWNLOAD_ERRORS,
+        unit="vignette",
+    )
 
     print(f"\nDone. {len(paths) - len(failures)} downloaded, {len(failures)} failed.")
     for label, err in failures:
@@ -288,7 +320,20 @@ def main() -> None:
         help="Only download vignettes from these granule (product) names in the CSV.",
     )
     add_source_argument(parser)
+    parser.add_argument(
+        "--workers",
+        type=int,
+        help=f"Vignettes downloaded in parallel (default: {ASF_DEFAULT_DOWNLOADS} with --source asf, "
+        f"{CDSE_MAX_DOWNLOADS} with --source cdse). CDSE allows at most {CDSE_MAX_DOWNLOADS} concurrent "
+        "downloads per user.",
+    )
     args = parser.parse_args()
+    if args.workers is not None and args.workers < 1:
+        parser.error("--workers must be at least 1")
+    if args.source == "cdse" and (args.workers or 0) > CDSE_MAX_DOWNLOADS:
+        parser.error(
+            f"--workers can be at most {CDSE_MAX_DOWNLOADS} with --source cdse (CDSE's per-user download limit)"
+        )
 
     granules = read_df(args.granule_file)
     if args.granule:
@@ -298,7 +343,7 @@ def main() -> None:
             print(f"Not in CSV: {', '.join(sorted(missing))}")
     # Per-vignette failures are reported inside; this is the up-front login check (e.g. an expired token)
     try:
-        download_vignettes(granules, source=args.source)
+        download_vignettes(granules, source=args.source, workers=args.workers)
     except RuntimeError as exc:
         parser.exit(1, f"{exc}\n")
 

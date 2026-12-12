@@ -181,6 +181,7 @@ def main() -> None:
 
     # Vignettes run in parallel worker processes; each prints when it finishes,
     # above a progress bar of vignettes done (bar.write keeps the bar at the bottom)
+    # TODO: replace this loop with sar_toolbox.utils.parallel.run_parallel, which the downloads already use
     tifs: list[Path] = []
     failures: list[tuple[str, str]] = []
     with (

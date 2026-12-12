@@ -11,6 +11,7 @@ from pyreqwest.client import SyncClientBuilder
 from shapely.geometry import shape
 
 from sar_toolbox.alos2.config import (
+    ALOS2_DOWNLOAD_WORKERS,
     ALOS2_GRANULE_CSV_PATH,
     ALOS2_HH_ONLY_MODES,
     ALOS2_MODES,
@@ -149,13 +150,15 @@ class SearchResult(BaseSearchResult):
     def acquisition_date(self) -> pl.Expr:
         return pl.col("Acquisition Date")
 
-    def download(self, mask: bool = False) -> "SearchResult":
+    def download(
+        self, mask: bool = False, workers: int = ALOS2_DOWNLOAD_WORKERS
+    ) -> "SearchResult":
         """
-        Download each scene's GeoTIFFs (~400 MB per polarization) to the data folder: the result's polarizations
-        (see filter), or HH and HV where a scene has HV. mask=True also downloads each scene's layover/shadow
-        mask. No login needed. Returns a new result whose .scenes has an "HH File" and "HV File" column (and
-        "MSK File" with mask) holding each scene's files (already there or just downloaded; empty if it failed
-        or the scene has no HV), and .files lists them.
+        Download each scene's GeoTIFFs (~400 MB per polarization) to the data folder, up to `workers` files at a
+        time with a progress bar: the result's polarizations (see filter), or HH and HV where a scene has HV.
+        mask=True also downloads each scene's layover/shadow mask. No login needed. Returns a new result whose
+        .scenes has an "HH File" and "HV File" column (and "MSK File" with mask) holding each scene's files
+        (already there or just downloaded; empty if it failed or the scene has no HV), and .files lists them.
         """
         kinds = list(self.polarizations or ("HH", "HV")) + (["MSK"] if mask else [])
         downloaded = set(
@@ -163,6 +166,7 @@ class SearchResult(BaseSearchResult):
                 self.scenes,
                 polarizations=self.polarizations or ("HH", "HV"),
                 mask=mask,
+                workers=workers,
             )
         )
         files = {}

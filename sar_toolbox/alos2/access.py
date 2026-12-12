@@ -9,6 +9,7 @@ from pyreqwest.exceptions import RequestError
 from tqdm import tqdm
 
 from sar_toolbox.alos2.config import (
+    ALOS2_DOWNLOAD_WORKERS,
     ALOS2_GEOTIFF_PATH,
     ALOS2_MODES,
     ALOS2_PIXEL_SIZE_M,
@@ -154,8 +155,9 @@ def main() -> None:
     parser.add_argument(
         "--workers",
         type=int,
-        default=4,
-        help="Scenes processed in parallel (default: 4). Speeds up remote reads; whole-file downloads share bandwidth.",
+        default=ALOS2_DOWNLOAD_WORKERS,
+        help=f"Scenes processed in parallel (default: {ALOS2_DOWNLOAD_WORKERS}). Speeds up remote reads; whole-file "
+        "downloads share bandwidth.",
     )
     add_speckle_arguments(parser, SPECKLE_WINDOW)
     args = parser.parse_args()
@@ -193,6 +195,7 @@ def main() -> None:
 
     # Scenes run in parallel worker processes; each prints when it finishes,
     # above a progress bar of scenes done (bar.write keeps the bar at the bottom)
+    # TODO: replace this loop with sar_toolbox.utils.parallel.run_parallel, which the downloads already use
     tifs: list = []
     failures: list[tuple[str, str]] = []
     with (

@@ -11,11 +11,16 @@ import polars as pl
 from pyreqwest.exceptions import RequestError
 
 from sar_toolbox.providers import cdse
-from sar_toolbox.providers.cdse import CdseAuth
+from sar_toolbox.providers.cdse import CDSE_MAX_DOWNLOADS, CdseAuth
 from sar_toolbox.s1grd.annotation import measurement_polarization, sidecar_paths
 from sar_toolbox.s1grd.config import S1_GRD_GRANULE_CSV_PATH, S1_GRD_SAFE_PATH
+from sar_toolbox.utils.parallel import run_parallel
 
 POLARIZATIONS = ["VV", "VH", "HH", "HV"]
+# RequestError: connection, timeout, or other network failure from pyreqwest
+# RuntimeError: login failure, non-200 status, offline product or size mismatch
+# OSError: couldn't write the file to disk; ET.ParseError: a malformed XML
+DOWNLOAD_ERRORS = (RequestError, RuntimeError, OSError, ET.ParseError)
 
 
 def read_df(granule_csv: str) -> pl.DataFrame:
@@ -128,28 +133,52 @@ def download_scene(
     return paths
 
 
+def download_one(
+    tokens: dict, row: dict, polarizations: list[str] | None
+) -> list[Path]:
+    """
+    One scene, with its own HTTP client: what each worker process runs. Workers reuse the main process's CDSE
+    login (tokens) and only ever refresh it, so CDSE sees one login per run.
+    """
+    auth = CdseAuth.from_state(tokens)
+    with cdse.cdse_client() as client:
+        return download_scene(client, auth, row, polarizations)
+
+
 def download_scenes(
     granules: pl.DataFrame,
     polarizations: list[str] | None = None,
+    workers: int = CDSE_MAX_DOWNLOADS,
 ) -> list[Path]:
+    """
+    Download each scene's measurement files (the given polarizations, or all of each scene's) and XMLs, skipping
+    files already on disk, up to `workers` scenes at a time (at most CDSE_MAX_DOWNLOADS, CDSE's per-user limit)
+    with a progress bar. Returns the measurement files now on disk, scene by scene in the order requested; failed
+    scenes are left out (and listed at the end of the printed output).
+    """
+    if not 1 <= workers <= CDSE_MAX_DOWNLOADS:
+        raise ValueError(
+            f"workers must be between 1 and {CDSE_MAX_DOWNLOADS} (CDSE's per-user download limit), not {workers}"
+        )
     scenes = granules.unique(subset="Granule Name", keep="first", maintain_order=True)
     print(f"{scenes.height} scenes requested")
+    if scenes.is_empty():
+        return []
 
-    auth = CdseAuth()
-    paths: list[Path] = []
-    failures: list[tuple[str, str]] = []
-    with cdse.cdse_client() as client:
-        for i, row in enumerate(scenes.iter_rows(named=True), start=1):
-            print(f"Downloading {i}/{scenes.height} {row['Granule Name']}")
-            try:
-                paths += download_scene(client, auth, row, polarizations)
-
-            # RequestError: connection, timeout, or other network failure from pyreqwest
-            # RuntimeError: login failure, non-200 status, offline product or size mismatch
-            # OSError: couldn't write the file to disk
-            except (RequestError, RuntimeError, OSError, ET.ParseError) as exc:
-                print(f"  FAILED: {exc}")
-                failures.append((row["Granule Name"], str(exc)))
+    # Log in once here (fails fast on bad credentials) and hand the tokens to the workers
+    tokens = CdseAuth().state()
+    results, failures = run_parallel(
+        download_one,
+        {
+            row["Granule Name"]: (row["Granule Name"], (tokens, row, polarizations))
+            for row in scenes.iter_rows(named=True)
+        },
+        workers,
+        DOWNLOAD_ERRORS,
+    )
+    paths = [
+        path for scene_paths in results.values() if scene_paths for path in scene_paths
+    ]
 
     print(f"\nDone. {len(paths)} files downloaded, {len(failures)} scenes failed.")
     for name, err in failures:
@@ -188,7 +217,18 @@ def main() -> None:
         help="Only download these granule (product) names in the CSV.",
     )
     add_polarization_argument(parser)
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=CDSE_MAX_DOWNLOADS,
+        help=f"Scenes downloaded in parallel (default: {CDSE_MAX_DOWNLOADS}). CDSE allows {CDSE_MAX_DOWNLOADS} "
+        "concurrent downloads per user, so that's also the maximum.",
+    )
     args = parser.parse_args()
+    if not 1 <= args.workers <= CDSE_MAX_DOWNLOADS:
+        parser.error(
+            f"--workers must be between 1 and {CDSE_MAX_DOWNLOADS} (CDSE's per-user download limit)"
+        )
 
     granules = read_df(args.granule_file)
     if args.granule:
@@ -196,4 +236,8 @@ def main() -> None:
         missing = set(args.granule) - set(granules["Granule Name"])
         if missing:
             print(f"Not in CSV: {', '.join(sorted(missing))}")
-    download_scenes(granules, args.polarization)
+    download_scenes(granules, args.polarization, workers=args.workers)
+
+
+if __name__ == "__main__":
+    main()

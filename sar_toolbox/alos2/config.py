@@ -13,6 +13,8 @@ ALOS2_GEOTIFF_PATH = DATA_DIRECTORY / "alos2_geotiffs"
 # PALSAR-2 ScanSAR L2.2 on JAXA's public S3 bucket (no credentials needed)
 JAXA_L22_BUCKET_URL = "https://jaxaalos2.s3.us-west-2.amazonaws.com"
 JAXA_L22_PREFIX = "palsar2/L2.2/2025/"  # full global archive, Aug 2014 to present
+# Scenes processed (alos2-access) or files downloaded (alos2-download, SearchResult.download()) in parallel by default
+ALOS2_DOWNLOAD_WORKERS = 4
 # Orbit number grows linearly with time (207 revolutions per 14-day repeat); fit is within +/-9 orbits
 ALOS2_ORBIT_REF_DATE = date(2014, 8, 4)
 ALOS2_ORBIT_REF = 1069

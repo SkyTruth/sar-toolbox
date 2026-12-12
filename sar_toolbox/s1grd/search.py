@@ -13,6 +13,7 @@ from shapely.geometry import shape
 from shapely.geometry.base import BaseGeometry
 
 from sar_toolbox.providers import cdse
+from sar_toolbox.providers.cdse import CDSE_MAX_DOWNLOADS
 from sar_toolbox.s1grd.annotation import measurement_polarization
 from sar_toolbox.s1grd.config import (
     MODES,
@@ -112,19 +113,22 @@ class SearchResult(BaseSearchResult):
     def acquisition_date(self) -> pl.Expr:
         return pl.col("Product Start").dt.date()
 
-    def download(self) -> "SearchResult":
+    def download(self, workers: int = CDSE_MAX_DOWNLOADS) -> "SearchResult":
         """
-        Download each scene's measurement .tiff (~150-600 MB per polarization) and XMLs to the data folder: the
-        result's polarizations (see filter), or all of each scene's. Needs CDSE_USERNAME and CDSE_PASSWORD;
-        offline scenes fail, so filter(pl.col("Online")) first. Returns a new result whose .scenes has one column
-        per polarization ("VV File", "VH File", ...) holding each scene's measurement file (already there or
-        just downloaded; empty if it failed or the scene lacks that polarization), and .files lists them.
+        Download each scene's measurement .tiff (~150-600 MB per polarization) and XMLs to the data folder, up to
+        `workers` scenes at a time (at most 4, CDSE's per-user limit) with a progress bar: the result's
+        polarizations (see filter), or all of each scene's. Needs CDSE_USERNAME and CDSE_PASSWORD; offline scenes
+        fail, so filter(pl.col("Online")) first. Returns a new result whose .scenes has one column per
+        polarization ("VV File", "VH File", ...) holding each scene's measurement file (already there or just
+        downloaded; empty if it failed or the scene lacks that polarization), and .files lists them.
         """
         pols = self.polarizations or polarizations_in(
             self.scenes, self.polarization_choices
         )
         paths = download_scenes(
-            self.scenes, list(self.polarizations) if self.polarizations else None
+            self.scenes,
+            list(self.polarizations) if self.polarizations else None,
+            workers=workers,
         )
         # Each file is at <product>/measurement/<file>, and its name gives its polarization
         files = {}

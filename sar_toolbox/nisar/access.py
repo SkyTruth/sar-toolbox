@@ -10,6 +10,7 @@ from tqdm import tqdm
 
 from sar_toolbox.nisar.config import (
     NISAR_DEFAULT_PROCESSING_LEVEL,
+    NISAR_DOWNLOAD_WORKERS,
     NISAR_GCOV_PIXEL_SIZE_M,
     NISAR_GCOV_SCENE_SIZE_M,
     NISAR_GEOTIFF_PATH,
@@ -156,8 +157,8 @@ def main() -> None:
     parser.add_argument(
         "--workers",
         type=int,
-        default=4,
-        help="Scenes processed in parallel (default: 4). Speeds up remote reads near-linearly; whole-file "
+        default=NISAR_DOWNLOAD_WORKERS,
+        help=f"Scenes processed in parallel (default: {NISAR_DOWNLOAD_WORKERS}). Speeds up remote reads near-linearly; whole-file "
         "downloads share bandwidth, so gain little and each needs ~6 GB of disk at once.",
     )
     add_speckle_arguments(parser, SPECKLE_WINDOW)
@@ -214,6 +215,7 @@ def main() -> None:
 
     # Scenes run in parallel worker processes (h5py serializes threads); each prints when it finishes,
     # above a progress bar of scenes done (bar.write keeps the bar at the bottom)
+    # TODO: replace this loop with sar_toolbox.utils.parallel.run_parallel, which the downloads already use
     tifs: list = []
     failures: list[tuple[str, str]] = []
     with (

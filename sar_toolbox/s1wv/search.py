@@ -112,15 +112,18 @@ class SearchResult(BaseSearchResult):
     def acquisition_date(self) -> pl.Expr:
         return pl.col("Product Start").dt.date()
 
-    def download(self, source: str = S1WV_DEFAULT_SOURCE) -> "SearchResult":
+    def download(
+        self, source: str = S1WV_DEFAULT_SOURCE, workers: int | None = None
+    ) -> "SearchResult":
         """
         Download each vignette's measurement .tiff and XMLs (~100 MB) to the data folder, from ASF (source="asf",
         the default; needs EARTHDATA_TOKEN) or CDSE (source="cdse"; needs CDSE_USERNAME and CDSE_PASSWORD, and
-        can't download vignettes whose product is offline, so filter(pl.col("Online")) first). Returns a new
-        result whose .scenes has a "File" column with each vignette's measurement file (already there or just
-        downloaded; empty if it failed), and .files lists them.
+        can't download vignettes whose product is offline, so filter(pl.col("Online")) first). Up to `workers`
+        vignettes download at a time, with a progress bar (default: 8 from ASF, 4 from CDSE, which allows at most
+        4). Returns a new result whose .scenes has a "File" column with each vignette's measurement file (already
+        there or just downloaded; empty if it failed), and .files lists them.
         """
-        paths = download_each_vignette(self.scenes, source=source)
+        paths = download_each_vignette(self.scenes, source=source, workers=workers)
         files = {key: {"File": path} for key, path in paths.items() if path is not None}
         return self._with_files(files, ["File"])
 

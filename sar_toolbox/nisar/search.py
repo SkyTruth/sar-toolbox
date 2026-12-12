@@ -9,6 +9,7 @@ from sar_toolbox.nisar.config import (
     NISAR_DATA_MATURITY,
     NISAR_DATASET,
     NISAR_DEFAULT_PROCESSING_LEVEL,
+    NISAR_DOWNLOAD_WORKERS,
     NISAR_GRANULE_CSV_PATH,
     NISAR_H5_PATH,
 )
@@ -45,13 +46,13 @@ class SearchResult(BaseSearchResult):
         # ASF's Start Time, e.g. 2026-09-29T00:45:42Z (its Acquisition Date column is empty for NISAR)
         return pl.col("Start Time").str.slice(0, 10).str.to_date("%Y-%m-%d")
 
-    def download(self) -> "SearchResult":
+    def download(self, workers: int = NISAR_DOWNLOAD_WORKERS) -> "SearchResult":
         """
-        Download every granule's whole .h5 (several GB each) to the data folder; needs EARTHDATA_TOKEN. Returns a
-        new result whose .scenes has a "File" column with each granule's .h5 (already there or just downloaded;
-        empty if it failed), and .files lists them.
+        Download every granule's whole .h5 (several GB each) to the data folder, up to `workers` at a time with a
+        progress bar; needs EARTHDATA_TOKEN. Returns a new result whose .scenes has a "File" column with each
+        granule's .h5 (already there or just downloaded; empty if it failed), and .files lists them.
         """
-        downloaded = set(download_scenes(self.scenes))
+        downloaded = set(download_scenes(self.scenes, workers=workers))
         files = {}
         for name in self.scenes["Granule Name"]:
             path = NISAR_H5_PATH / f"{name}.h5"

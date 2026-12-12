@@ -167,7 +167,9 @@ Things to know:
   - `.scenes` gains a column per polarization holding each scene's file path (`VV File`, `VH File`, … for Sentinel-1 IW/EW; `HH File`, `HV File`, and `MSK File` with `mask=True`, for ALOS-2), or a single `File` column (NISAR, Sentinel-1 WV). A cell is empty where the download failed or the scene doesn't have that polarization, so e.g. `.filter(pl.col("VH File").is_not_null())` keeps only the scenes that downloaded.
   - `.files` lists every downloaded path, scene by scene, and the summary adds `Downloaded: N files`.
 
-  Because the paths are columns of `.scenes`, filtering a downloaded result keeps them lined up with their scenes (`filter(polarizations="VH")` also drops the other polarizations' columns). Narrow the result first to download less, e.g. `result.filter(pl.col("Online")).head(1).download()`. Sensor options: `mask=True` for ALOS-2's layover/shadow masks, `source="cdse"` for Sentinel-1 WV. The `download_scenes` / `download_vignettes` functions still take a DataFrame (e.g. `result.scenes`) and return a list of paths.
+  Because the paths are columns of `.scenes`, filtering a downloaded result keeps them lined up with their scenes (`filter(polarizations="VH")` also drops the other polarizations' columns). Narrow the result first to download less, e.g. `result.filter(pl.col("Online")).head(1).download()`. Sensor options: `mask=True` for ALOS-2's layover/shadow masks, `source="cdse"` for Sentinel-1 WV.
+
+  Downloads run in parallel worker processes under a progress bar, as the `*-access` commands do, with each scene's messages printed above the bar as it finishes. `workers=` sets how many at once; the defaults are the same as the `*-access` commands': 4 for NISAR (in `nisar/config.py`) and ALOS-2 (`alos2/config.py`), 4 for Sentinel-1 IW/EW (CDSE's per-user limit, so also the maximum), and for Sentinel-1 WV 8 from ASF or 4 from CDSE (at most 4). The `download_scenes` / `download_vignettes` functions take the same `workers=`, still take a DataFrame (e.g. `result.scenes`), and return a list of paths.
 - **Convert** functions take a crop `bbox` as a list of floats, `[min_lon, min_lat, max_lon, max_lat]`, and return the path of the GeoTIFF they wrote. An existing output is kept unless you pass `overwrite=True`.
 - **Data folder:** if you set it from a script instead of `.env`, do it before the first `sar_toolbox` import, since settings are read on import:
 
@@ -454,7 +456,7 @@ Remote reads are many small sequential requests, so their time grows with the pi
     ```bash
     uv run nisar-download --granule-file GRANULE_LIST.csv
     ```
-    `--granule-file` is required; a bare filename is looked up in `data/nisar_granule_files/`. `--granule NAME [NAME ...]` downloads only those granules from the CSV.
+    `--granule-file` is required; a bare filename is looked up in `data/nisar_granule_files/`. `--granule NAME [NAME ...]` downloads only those granules from the CSV. `--workers N` sets how many granules download at once (default 4), with a progress bar.
 3. Convert H5 to GeoTIFF in `data/nisar_geotiffs/`.
     ```bash
     uv run nisar-convert --h5 PATH/TO/H5_FILE.h5 [H5_FILE2.h5 ...]
@@ -521,7 +523,7 @@ How the data is fetched: JAXA's L2.2 files are Cloud-Optimized GeoTIFFs (~400 MB
     ```bash
     uv run alos2-download --granule-file GRANULE_LIST.csv
     ```
-    `--granule-file` is required; a bare filename is looked up in `data/alos2_granule_files/`. `--granule NAME [NAME ...]` downloads only those granules from the CSV. `--polarization` (can also be declared as `--pol`) picks `HH` and/or `HV` (defaults to both). `--mask` also downloads each scene's `_MSK.tif`, needed for `--mask` at conversion.
+    `--granule-file` is required; a bare filename is looked up in `data/alos2_granule_files/`. `--granule NAME [NAME ...]` downloads only those granules from the CSV. `--polarization` (can also be declared as `--pol`) picks `HH` and/or `HV` (defaults to both). `--mask` also downloads each scene's `_MSK.tif`, needed for `--mask` at conversion. `--workers N` sets how many files download at once (default 4), with a progress bar.
 3. Convert the source tifs (DN) to calibrated gamma0 GeoTIFFs in `data/alos2_geotiffs/`. A bare filename is looked up in `data/alos2_tif_scenes/`.
     ```bash
     uv run alos2-convert --tif SCENE_HH_SLP.tif [SCENE_HV_SLP.tif ...]
@@ -591,7 +593,7 @@ Vignettes whose GeoTIFF already exists are skipped without downloading. ASF requ
     ```bash
     uv run s1wv-download --granule-file VIGNETTE_LIST.csv
     ```
-    `--granule-file` is required; a bare filename is looked up in `data/s1wv_granule_files/`. `--granule NAME [NAME ...]` downloads only vignettes from those products in the CSV. `--source asf|cdse` chooses where to download from (default `asf`); vignettes that fail at ASF after retries are listed at the end, to rerun with `--source cdse`.
+    `--granule-file` is required; a bare filename is looked up in `data/s1wv_granule_files/`. `--granule NAME [NAME ...]` downloads only vignettes from those products in the CSV. `--source asf|cdse` chooses where to download from (default `asf`); vignettes that fail at ASF after retries are listed at the end, to rerun with `--source cdse`. `--workers N` sets how many vignettes download at once (default 8 from ASF, 4 from CDSE, which allows at most 4), with a progress bar.
 3. Convert the measurement files to GRD-like DN GeoTIFFs in `data/s1wv_geotiffs/`. A bare filename is looked up in `data/s1wv_safe_files/*/measurement/`.
     ```bash
     uv run s1wv-convert --tiff s1a-wv1-slc-vv-...-001.tiff [...]
@@ -673,7 +675,7 @@ Only the search takes `--mode`. Its CSV is named for the product type (`S1_IW_GR
     ```bash
     uv run s1-grd-download --granule-file GRANULE_LIST.csv
     ```
-    `--granule-file` is required; a bare filename is looked up in `data/s1_grd_granule_files/`. `--granule NAME [NAME ...]` downloads only those products in the CSV. `--polarization` (can also be declared as `--pol`) picks polarizations (defaults to all of each scene's).
+    `--granule-file` is required; a bare filename is looked up in `data/s1_grd_granule_files/`. `--granule NAME [NAME ...]` downloads only those products in the CSV. `--polarization` (can also be declared as `--pol`) picks polarizations (defaults to all of each scene's). `--workers N` sets how many scenes download at once (default and maximum 4, CDSE's per-user limit), with a progress bar.
 3. Convert the measurement files to GeoTIFFs in `data/s1_grd_geotiffs/`. A bare filename is looked up in `data/s1_grd_safe_files/*/measurement/`. The mode, and with it the pixel size and speckle ENL, comes from the file name.
     ```bash
     uv run s1-grd-convert --tiff s1d-iw-grd-vh-...-002-cog.tiff [...]

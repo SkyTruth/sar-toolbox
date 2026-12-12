@@ -6,12 +6,18 @@ from pyreqwest.client import SyncClientBuilder
 from pyreqwest.exceptions import RequestError
 
 from sar_toolbox.alos2.config import (
+    ALOS2_DOWNLOAD_WORKERS,
     ALOS2_GRANULE_CSV_PATH,
     ALOS2_TIF_PATH,
 )
+from sar_toolbox.utils.parallel import run_parallel
 
 # Granule CSV column holding each file's URL
 URL_COLUMNS = {"HH": "URL", "HV": "HV URL", "MSK": "MSK URL"}
+# RequestError: connection, timeout, or other network failure from pyreqwest
+# RuntimeError: non-200 status or size mismatch (raised in download_scene)
+# OSError: couldn't write the file to disk
+DOWNLOAD_ERRORS = (RequestError, RuntimeError, OSError)
 
 
 def read_df(granule_csv: str):
@@ -58,15 +64,23 @@ def download_scene(client, granule_name: str, download_url: str) -> Path:
     return outfile_path
 
 
+def download_one(granule_name: str, download_url: str) -> Path:
+    """One file, with its own HTTP client: what each worker process runs."""
+    with SyncClientBuilder().build() as client:
+        return download_scene(client, granule_name, download_url)
+
+
 def download_scenes(
     granules: pl.DataFrame,
     polarizations: list[str] = ("HH", "HV"),
     mask: bool = False,
+    workers: int = ALOS2_DOWNLOAD_WORKERS,
 ) -> list[Path]:
     """
     Download each scene's polarization files (HH-only scenes have no HV), plus its layover/shadow mask if mask,
-    to ALOS2_TIF_PATH, skipping those already there. Returns the path of every requested file now on disk, in
-    the order requested; failed downloads are left out (and listed at the end of the printed output).
+    to ALOS2_TIF_PATH, skipping those already there, up to `workers` files at a time with a progress bar.
+    Returns the path of every requested file now on disk, in the order requested; failed downloads are left out
+    (and listed at the end of the printed output).
     """
     # Ensure no duplicates are included
     scenes = granules.unique(subset="Granule Name", keep="first", maintain_order=True)
@@ -89,19 +103,13 @@ def download_scenes(
         f"{scenes.height} scenes / {len(downloads)} files requested, {skipped} already on disk, {len(pending_downloads)} to download"
     )
 
-    failures: list[tuple[str, str]] = []
-    with SyncClientBuilder().build() as client:
-        for i, (granule_name, url) in enumerate(pending_downloads, start=1):
-            print(f"Downloading {i}/{len(pending_downloads)} {granule_name}")
-            try:
-                download_scene(client, granule_name, url)
-
-            # RequestError: connection, timeout, or other network failure from pyreqwest
-            # RuntimeError: non-200 status or size mismatch (raised in download_scene)
-            # OSError: couldn't write the file to disk
-            except (RequestError, RuntimeError, OSError) as exc:
-                print(f"  FAILED: {exc}")
-                failures.append((granule_name, str(exc)))
+    _, failures = run_parallel(
+        download_one,
+        {name: (name, (name, url)) for name, url in pending_downloads},
+        workers,
+        DOWNLOAD_ERRORS,
+        unit="file",
+    )
 
     print(
         f"\nDone. {len(pending_downloads) - len(failures)} downloaded, {len(failures)} failed."
@@ -151,7 +159,15 @@ def main() -> None:
         action="store_true",
         help="Also download each scene's MSK (layover/shadow) file, needed for convert --mask.",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=ALOS2_DOWNLOAD_WORKERS,
+        help=f"Files downloaded in parallel (default: {ALOS2_DOWNLOAD_WORKERS}).",
+    )
     args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
 
     granules = read_df(args.granule_file)
     if args.granule:
@@ -159,7 +175,7 @@ def main() -> None:
         missing = set(args.granule) - set(granules["Granule Name"])
         if missing:
             print(f"Not in CSV: {', '.join(sorted(missing))}")
-    download_scenes(granules, args.polarization, args.mask)
+    download_scenes(granules, args.polarization, args.mask, workers=args.workers)
 
 
 if __name__ == "__main__":
