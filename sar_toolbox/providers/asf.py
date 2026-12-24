@@ -100,9 +100,42 @@ def search_features(
     its name (feature["properties"]["sceneName"], the CSV's "Granule Name"). For datasets whose CSV has no
     footprints, such as NISAR.
     """
-    url = search_url(
-        dataset, processing_level, bbox, start, end, data_maturity, "geojson", url_base
+    return read_features(
+        search_url(
+            dataset,
+            processing_level,
+            bbox,
+            start,
+            end,
+            data_maturity,
+            "geojson",
+            url_base,
+        )
     )
+
+
+def granule_list_url(names: list[str], out: str, url_base: str) -> str:
+    """The search API URL for the granules with these exact names (any dataset), with results in format out."""
+    return f"{url_base}?granule_list={','.join(names)}&output={out}"
+
+
+def granules_by_name(
+    names: list[str], out: str = ASF_OUT, url_base: str = ASF_API_BASE
+) -> pl.DataFrame:
+    """
+    The granules with these exact names, with the same columns as search_granules; names ASF doesn't have are
+    left out. Results are read as CSV, so out must be "csv".
+    """
+    return pl.read_csv(granule_list_url(names, out, url_base))
+
+
+def features_by_name(names: list[str], url_base: str = ASF_API_BASE) -> list[dict]:
+    """The granules with these exact names as GeoJSON features, like search_features."""
+    return read_features(granule_list_url(names, "geojson", url_base))
+
+
+def read_features(url: str) -> list[dict]:
+    """The GeoJSON features a search API URL (with output=geojson) returns."""
     with SyncClientBuilder().timeout(timedelta(seconds=120)).build() as client:
         resp = client.get(url).build().send()
     if resp.status != 200:

@@ -1,4 +1,5 @@
 import argparse
+import re
 from datetime import UTC, datetime
 
 import polars as pl
@@ -9,6 +10,7 @@ from sar_toolbox.nisar.config import (
     NISAR_DATASET,
     NISAR_DEFAULT_PROCESSING_LEVEL,
     NISAR_GRANULE_CSV_PATH,
+    NISAR_PROCESSING_LEVELS,
 )
 from sar_toolbox.providers import asf
 from sar_toolbox.providers.asf import (
@@ -20,6 +22,51 @@ from sar_toolbox.utils.variables import (
     REQUEST_DATE,
     SEARCH_AOIS,
 )
+
+# A NISAR granule name, e.g. NISAR_L2_PR_GCOV_033_057_A_175_2005_DHDH_A_20261016T045426_20261016T045500_P05023_N_F_
+# J_001; the 4th field is the product type (GCOV)
+GRANULE_RE = re.compile(r"NISAR_L\d_[A-Z]{2}_[A-Z0-9]{4}_\w+")
+# Granule names per ASF request in scenes_from_ids, which keeps each request URL a few KB long
+NAMES_PER_REQUEST = 20
+
+
+def add_footprints(df: pl.DataFrame, features: list[dict]) -> pl.DataFrame:
+    """
+    ASF's CSV results with a "Footprint WKT" column from the same results as GeoJSON features (matched on the
+    granule name), since ASF's CSV has no NISAR footprints. Says how many granules have none.
+    """
+    footprints = pl.DataFrame(
+        [
+            {
+                "Granule Name": f["properties"]["sceneName"],
+                "Footprint WKT": unwrap_antimeridian(shape(f["geometry"])).wkt,
+            }
+            for f in features
+            if f.get("geometry")
+        ],
+        schema={"Granule Name": pl.String, "Footprint WKT": pl.String},
+    ).unique("Granule Name")
+    df = df.join(footprints, on="Granule Name", how="left", maintain_order="left")
+    no_footprint = df.filter(pl.col("Footprint WKT").is_null()).height
+    if no_footprint:
+        print(f"{no_footprint} granules have no footprint from ASF")
+    return df
+
+
+def print_summary(df: pl.DataFrame) -> None:
+    """Print the main columns of every granule."""
+    print(
+        df.select(
+            [
+                "Granule Name",
+                # "Platform",
+                "Processing Date",
+                "Processing Level",
+                "URL",
+                "Size (MB)",
+            ]
+        )
+    )
 
 
 def search_scenes(
@@ -47,22 +94,9 @@ def search_scenes(
         data_maturity=data_maturity,
         url_base=url_base,
     )
-    df = asf.search_granules(**search, out=out)
-    footprints = pl.DataFrame(
-        [
-            {
-                "Granule Name": f["properties"]["sceneName"],
-                "Footprint WKT": unwrap_antimeridian(shape(f["geometry"])).wkt,
-            }
-            for f in asf.search_features(**search)
-            if f.get("geometry")
-        ],
-        schema={"Granule Name": pl.String, "Footprint WKT": pl.String},
-    ).unique("Granule Name")
-    df = df.join(footprints, on="Granule Name", how="left", maintain_order="left")
-    no_footprint = df.filter(pl.col("Footprint WKT").is_null()).height
-    if no_footprint:
-        print(f"{no_footprint} granules have no footprint from ASF")
+    df = add_footprints(
+        asf.search_granules(**search, out=out), asf.search_features(**search)
+    )
 
     location_part = f"_{location}" if location is not None else ""
     NISAR_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
@@ -70,19 +104,67 @@ def search_scenes(
         NISAR_GRANULE_CSV_PATH
         / f"{dataset}_{processing_level}{location_part}_granules_{start}-{end}_requestMade{request_info}.{out}"
     )
-    print(
-        df.select(
-            [
-                "Granule Name",
-                # "Platform",
-                "Processing Date",
-                "Processing Level",
-                "URL",
-                "Size (MB)",
-            ]
+    print_summary(df)
+
+    return df
+
+
+def scenes_from_ids(
+    names: list[str],
+    url_base: str = ASF_API_BASE,
+    request_info: str = REQUEST_DATE,
+    location: str | None = None,
+) -> pl.DataFrame:
+    """
+    The NISAR granules with these names (a file name or URL containing one also works), from ASF, oldest first:
+    the same columns as search_scenes, footprints included. Product types are those search offers
+    (NISAR_PROCESSING_LEVELS), of any release (no data maturity filter, since the name already says which).
+    Names ASF doesn't have are listed. Also saved as a CSV in NISAR_GRANULE_CSV_PATH, which nisar.download can
+    read; location labels its name.
+    """
+    wanted, not_names = [], []
+    for value in names:
+        m = GRANULE_RE.search(value)
+        if m is None:
+            not_names.append(value)
+        elif m.group(0) not in wanted:
+            wanted.append(m.group(0))
+    if not_names:
+        raise ValueError(
+            "these aren't NISAR granule names (like NISAR_L2_PR_GCOV_...): "
+            + ", ".join(not_names)
         )
+    if not wanted:
+        raise ValueError("give at least one granule name")
+    unsupported = [n for n in wanted if n.split("_")[3] not in NISAR_PROCESSING_LEVELS]
+    if unsupported:
+        raise ValueError(
+            f"only {', '.join(NISAR_PROCESSING_LEVELS)} granules are supported (see the note on RSLC in "
+            "nisar/config.py), not: " + ", ".join(unsupported)
+        )
+
+    parts, features = [], []
+    for i in range(0, len(wanted), NAMES_PER_REQUEST):
+        batch = wanted[i : i + NAMES_PER_REQUEST]
+        parts.append(asf.granules_by_name(batch, url_base=url_base))
+        features += asf.features_by_name(batch, url_base=url_base)
+    df = add_footprints(pl.concat(parts, how="diagonal_relaxed"), features).sort(
+        "Start Time"
     )
 
+    location_part = f"_{location}" if location is not None else ""
+    NISAR_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
+    df.write_csv(
+        NISAR_GRANULE_CSV_PATH
+        / f"{NISAR_DATASET}{location_part}_from_ids_requestMade{request_info}.csv"
+    )
+    missing = [n for n in wanted if n not in set(df["Granule Name"])]
+    if missing:
+        print(
+            f"{len(missing)} of {len(wanted)} names aren't at ASF: "
+            + ", ".join(missing)
+        )
+    print_summary(df)
     return df
 
 
@@ -98,7 +180,7 @@ def main() -> None:
     parser.add_argument(
         "--processing-level",
         default=NISAR_DEFAULT_PROCESSING_LEVEL,
-        choices=["GSLC", "GOFF", "GCOV", "GUNW", "SME2"],
+        choices=NISAR_PROCESSING_LEVELS,
         help=(
             f"NISAR product type ({NISAR_DEFAULT_PROCESSING_LEVEL} default). GSLC = Geocoded Single Look Complex, level 2. GOFF = Geocoded Pixel Offsets, level 2. GCOV = Geocoded Polarimetric Covariance Matrix, level 2. GUNW = Geocoded Unwrapped Interferogram, level 2. SME2 = Soil Moisture, level 3."
         ),
