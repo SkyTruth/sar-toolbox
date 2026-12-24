@@ -252,9 +252,7 @@ def scenes_from_ids(
     with SyncClientBuilder().build() as client:
         with ThreadPoolExecutor(workers) as pool:
             footprints = list(
-                pool.map(
-                    lambda s: fetch_footprint(client, s, missing_ok=True), wanted
-                )
+                pool.map(lambda s: fetch_footprint(client, s, missing_ok=True), wanted)
             )
 
     rows = [
