@@ -174,7 +174,7 @@ Things to know:
   - `.scenes` gains a column per polarization holding each scene's file path (`VV File`, `VH File`, … for Sentinel-1 IW/EW; `HH File`, `HV File`, and `MSK File` with `mask=True`, for ALOS-2), or a single `File` column (NISAR, Sentinel-1 WV). A cell is empty where the download failed or the scene doesn't have that polarization, so e.g. `.filter(pl.col("VH File").is_not_null())` keeps only the scenes that downloaded.
   - `.files` lists every downloaded path, scene by scene, and the summary adds `Downloaded: N files`.
 
-  Because the paths are columns of `.scenes`, filtering a downloaded result keeps them lined up with their scenes (`filter(polarizations="VH")` also drops the other polarizations' columns). Narrow the result first to download less, e.g. `result.filter(pl.col("Online")).head(1).download()`. Sensor options: `mask=True` for ALOS-2's layover/shadow masks, `source="cdse"` for Sentinel-1 WV.
+  Because the paths are columns of `.scenes`, filtering a downloaded result keeps them lined up with their scenes (`filter(polarizations="VH")` also drops the other polarizations' columns). Narrow the result first to download less, e.g. `result.filter(pl.col("Online")).head(1).download()`. Sensor options: `mask=True` for ALOS-2's layover/shadow masks, `source="cdse"` for Sentinel-1 WV. For Sentinel-1 WV, each downloaded vignette's `Footprint WKT`, `Center Lon` and `Center Lat` are also replaced with the exact ones from its own annotation (downloaded with it); before download they're the catalogue's.
 
   Downloads run in parallel worker processes under a progress bar, as the `*-access` commands do, with each scene's messages printed above the bar as it finishes. `workers=` sets how many at once; the defaults are the same as the `*-access` commands': 4 for NISAR (in `nisar/config.py`) and ALOS-2 (`alos2/config.py`), 4 for Sentinel-1 IW/EW (CDSE's per-user limit, so also the maximum), and for Sentinel-1 WV 8 from ASF or 4 from CDSE (at most 4). The `download_scenes` / `download_vignettes` functions take the same `workers=`, still take a DataFrame (e.g. `result.scenes`), and return a list of paths.
 - **Convert** functions take a crop `bbox` as a list of floats, `[min_lon, min_lat, max_lon, max_lat]`, and return the path of the GeoTIFF they wrote. An existing output is kept unless you pass `overwrite=True`.
@@ -307,7 +307,7 @@ What each lookup takes (a file name or URL containing the ID also works, except 
 | Sensor | IDs | Notes |
 |---|---|---|
 | Sentinel-1 IW/EW | Product names, ESA's (`..._ABCD`) or CDSE's COG copy (`..._ABCD_COG`), with or without `.SAFE` | Rows are the COG copy, which is what `s1grd` downloads |
-| Sentinel-1 WV | Product names (all their vignettes) or ESA's vignette names (`s1a-wv1-slc-vv-...-003`, one vignette) | A vignette's footprint is the catalogue's at its image number; the row's `Vignette Name` makes `download_vignettes` fetch exactly that file |
+| Sentinel-1 WV | Product names (all their vignettes) or ESA's vignette names (`s1a-wv1-slc-vv-...-003`, one vignette) | A vignette's footprint is the catalogue's at its image number, replaced by its annotation's on `download()`; the row's `Vignette Name` makes the download fetch exactly that file |
 | ALOS-2 | Scene IDs (`ALOS2585563700-250327_WBDR2.2GUD`) | |
 | NISAR | Granule names of the product types search offers (GCOV, GSLC, ...) | Any release; RSLC isn't offered yet (see the note in `nisar/config.py`) |
 

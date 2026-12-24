@@ -1,7 +1,14 @@
-"""Parsing a Sentinel-1 WV vignette's annotation XML (local files only; used by both download and convert)."""
+"""
+Parsing a Sentinel-1 WV vignette's annotation XML (local files only; used by download, convert, and
+search.SearchResult.download for each vignette's exact footprint).
+"""
 
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+from shapely.geometry import Polygon
+
+from sar_toolbox.utils.geometry import unwrap_antimeridian
 
 
 def read_annotation(path: Path) -> dict:
@@ -32,3 +39,25 @@ def read_annotation(path: Path) -> dict:
         "incidence_deg": float(info.findtext("incidenceAngleMidSwath")),
         "tie_points": tie_points,
     }
+
+
+def footprint(tie_points: list[dict]):
+    """
+    A vignette's footprint from its annotation's tie points: the ground positions of the grid's four corner
+    points (first and last line, first and last pixel), so it outlines the image itself. One crossing the
+    antimeridian is unwrapped, as catalogue footprints are.
+    """
+    points = {
+        (p["line"], p["pixel"]): (p["longitude"], p["latitude"]) for p in tie_points
+    }
+    lines = [p["line"] for p in tie_points]
+    pixels = [p["pixel"] for p in tie_points]
+    first_line, last_line = min(lines), max(lines)
+    first_pixel, last_pixel = min(pixels), max(pixels)
+    corners = [
+        points[(first_line, first_pixel)],
+        points[(first_line, last_pixel)],
+        points[(last_line, last_pixel)],
+        points[(last_line, first_pixel)],
+    ]
+    return unwrap_antimeridian(Polygon(corners))

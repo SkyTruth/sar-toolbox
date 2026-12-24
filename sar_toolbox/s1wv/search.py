@@ -5,8 +5,9 @@ Search the CDSE catalogue for Sentinel-1 Wave mode (WV) SLC vignettes, one row p
 
 import argparse
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import polars as pl
 import shapely
@@ -15,6 +16,7 @@ from shapely.geometry import shape
 from shapely.geometry.base import BaseGeometry
 
 from sar_toolbox.providers import cdse
+from sar_toolbox.s1wv.annotation import footprint, read_annotation
 from sar_toolbox.s1wv.config import (
     S1WV_DEFAULT_SOURCE,
     S1WV_GRANULE_CSV_PATH,
@@ -190,11 +192,59 @@ class SearchResult(BaseSearchResult):
         can't download vignettes whose product is offline, so filter(pl.col("Online")) first). Up to `workers`
         vignettes download at a time, with a progress bar (default: 8 from ASF, 4 from CDSE, which allows at most
         4). Returns a new result whose .scenes has a "File" column with each vignette's measurement file (already
-        there or just downloaded; empty if it failed), and .files lists them.
+        there or just downloaded; empty if it failed), and .files lists them. Each downloaded vignette's footprint
+        and centre are replaced with the exact ones from its annotation (see with_annotation_footprints).
         """
         paths = download_each_vignette(self.scenes, source=source, workers=workers)
         files = {key: {"File": path} for key, path in paths.items() if path is not None}
-        return self._with_files(files, ["File"])
+        return self._with_files(files, ["File"]).with_annotation_footprints()
+
+    def with_annotation_footprints(self) -> "SearchResult":
+        """
+        A new result in which each downloaded vignette (one with a "File") has its "Footprint WKT", "Center Lon"
+        and "Center Lat" from its own annotation XML, downloaded next to it. Vignettes without a file, or whose
+        annotation is missing, keep the catalogue's.
+        """
+        # NOTE: this REPLACES the catalogue footprint. Search and from_ids give each vignette the catalogue's
+        # footprint for its place in the product, which is right as long as the catalogue's footprints and the
+        # product's files are in the same order. A downloaded vignette's annotation locates that exact image, so
+        # its corners (and centre) replace the catalogue's here.
+        rows = []
+        for row in self.scenes.iter_rows(named=True):
+            if not row.get("File"):
+                continue
+            measurement = Path(row["File"])
+            # Downloads keep the .SAFE layout: <product>/measurement/<file>.tiff, <product>/annotation/<file>.xml
+            annotation = (
+                measurement.parent.parent / "annotation" / f"{measurement.stem}.xml"
+            )
+            if not annotation.exists():
+                continue
+            ann = read_annotation(annotation)
+            rows.append(
+                {
+                    "Granule Name": row["Granule Name"],
+                    "Vignette": row["Vignette"],
+                    "Footprint WKT": footprint(ann["tie_points"]).wkt,
+                    "Center Lon": ann["lon"],
+                    "Center Lat": ann["lat"],
+                }
+            )
+        if not rows:
+            return self
+        exact = pl.DataFrame(
+            rows,
+            schema={
+                "Granule Name": pl.String,
+                "Vignette": pl.Int32,
+                "Footprint WKT": pl.String,
+                "Center Lon": pl.Float64,
+                "Center Lat": pl.Float64,
+            },
+        )
+        return replace(
+            self, scenes=self.scenes.update(exact, on=["Granule Name", "Vignette"])
+        )
 
 
 def from_aoi(
