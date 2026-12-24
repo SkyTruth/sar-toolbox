@@ -36,7 +36,7 @@ from sar_toolbox.s1grd.download import (
     pick_polarizations,
     product_dir,
 )
-from sar_toolbox.s1grd.search import add_mode_argument, search
+from sar_toolbox.s1grd.search import add_mode_argument, from_aoi
 from sar_toolbox.utils.geometry import crop_pixels, epsg_crs
 from sar_toolbox.utils.variables import SEARCH_AOIS, SPECKLE_WINDOW
 
@@ -213,7 +213,7 @@ def main() -> None:
         f"{'Reading only the cropped area of each file remotely' if remote else 'Downloading whole files'} ({reason})"
     )
 
-    granules = search(
+    granules = from_aoi(
         aoi=args.aoi,
         start=args.start,
         end=args.end,

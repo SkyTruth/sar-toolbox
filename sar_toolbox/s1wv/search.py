@@ -1,6 +1,6 @@
 """
 Search the CDSE catalogue for Sentinel-1 Wave mode (WV) SLC vignettes, one row per vignette: by AOI and dates
-(search) or by product or vignette name (vignettes_from_ids).
+(from_aoi) or by product or vignette name (vignettes_from_ids).
 """
 
 import argparse
@@ -190,7 +190,7 @@ class SearchResult(BaseSearchResult):
         return self._with_files(files, ["File"])
 
 
-def search(
+def from_aoi(
     aoi: AoiInput,
     start: str,
     end: str,
@@ -250,7 +250,7 @@ def vignettes_from_ids(
     location: str | None = None,
 ) -> pl.DataFrame:
     """
-    WV vignettes by name, from the CDSE catalogue, oldest first: the same columns as search, footprints
+    WV vignettes by name, from the CDSE catalogue, oldest first: the same columns as from_aoi, footprints
     included. Each id is either:
     - a product name (S1A_WV_SLC__1SSV_..._1A2B, with or without .SAFE): all its vignettes
     - ESA's name for one vignette, its measurement file (s1a-wv1-slc-vv-...-003, with or without .tiff; a path
@@ -382,7 +382,7 @@ def main() -> None:
 
     request_date = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
 
-    search(
+    from_aoi(
         aoi=args.aoi or args.bbox,
         start=args.start,
         end=args.end,

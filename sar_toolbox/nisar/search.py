@@ -119,7 +119,7 @@ class SearchResult(BaseSearchResult):
         return f"{self.dataset} {self.processing_level}"
 
 
-def search(
+def from_aoi(
     aoi: AoiInput,
     start: str,
     end: str,
@@ -200,7 +200,7 @@ def scenes_from_ids(
 ) -> pl.DataFrame:
     """
     The NISAR granules with these names (a file name or URL containing one also works), from ASF, oldest first:
-    the same columns as search, footprints included. Product types are those search offers
+    the same columns as from_aoi, footprints included. Product types are those from_aoi offers
     (NISAR_PROCESSING_LEVELS), of any release (no data maturity filter, since the name already says which).
     Names ASF doesn't have are listed. Also saved as a CSV in NISAR_GRANULE_CSV_PATH, which nisar.download can
     read; location labels its name.
@@ -320,7 +320,7 @@ def main() -> None:
 
     request_date = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
 
-    search(
+    from_aoi(
         dataset=args.dataset,
         processing_level=args.processing_level,
         request_info=request_date,

@@ -30,7 +30,7 @@ from sar_toolbox.s1wv.download import (
     resolve_vignette,
     retry_hint,
 )
-from sar_toolbox.s1wv.search import search
+from sar_toolbox.s1wv.search import from_aoi
 from sar_toolbox.utils.geometry import epsg_crs
 from sar_toolbox.utils.variables import (
     SEARCH_AOIS,
@@ -146,7 +146,7 @@ def main() -> None:
     except RuntimeError as exc:
         parser.exit(1, f"{exc}\n")
 
-    granules = search(
+    granules = from_aoi(
         aoi=args.aoi,
         start=args.start,
         end=args.end,

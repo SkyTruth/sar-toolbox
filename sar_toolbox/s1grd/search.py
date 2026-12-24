@@ -1,6 +1,6 @@
 """
 Search the CDSE catalogue for Sentinel-1 GRD scenes, IW GRDH or EW GRDM (--mode iw or --mode ew), one row per
-product: by AOI and dates (search) or by product name (scenes_from_ids).
+product: by AOI and dates (from_aoi) or by product name (scenes_from_ids).
 """
 
 import argparse
@@ -186,7 +186,7 @@ class SearchResult(BaseSearchResult):
         return mode_settings(self.mode).label
 
 
-def search(
+def from_aoi(
     aoi: AoiInput,
     start: str,
     end: str,
@@ -272,7 +272,7 @@ def scenes_from_ids(
 ) -> pl.DataFrame:
     """
     The IW GRDH and EW GRDM scenes with these product names (the two modes can be mixed), from the CDSE catalogue,
-    oldest first: the same columns as search, footprints included. A name can be ESA's
+    oldest first: the same columns as from_aoi, footprints included. A name can be ESA's
     (S1A_IW_GRDH_1SDV_..._ABCD) or CDSE's COG copy (..._ABCD_COG), with or without .SAFE; either way the row is
     the COG copy, which is what s1grd downloads. Names the catalogue doesn't have are listed. Also saved as a CSV
     in S1_GRD_GRANULE_CSV_PATH, which s1grd.download can read; location labels its name.
@@ -378,7 +378,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    search(
+    from_aoi(
         aoi=args.aoi or args.bbox,
         start=args.start,
         end=args.end,

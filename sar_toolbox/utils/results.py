@@ -27,9 +27,9 @@ from sar_toolbox.utils.variables import SEARCH_AOIS
 # box, which can make a request URL too long otherwise
 MAX_QUERY_VERTICES = 200
 
-# What search() accepts as an AOI
+# What from_aoi() accepts as an AOI
 AoiInput = str | tuple[float, ...] | list[float] | BaseGeometry
-# What search() and filter() accept as polarizations: one ("VH") or several (["VV", "VH"])
+# What from_aoi() and filter() accept as polarizations: one ("VH") or several (["VV", "VH"])
 PolarizationInput = str | list[str] | tuple[str, ...]
 
 

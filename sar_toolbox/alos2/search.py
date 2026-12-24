@@ -212,7 +212,7 @@ class SearchResult(BaseSearchResult):
         return self._with_files(files, [f"{kind} File" for kind in kinds])
 
 
-def search(
+def from_aoi(
     aoi: AoiInput,
     start: str,
     end: str,
@@ -319,7 +319,7 @@ def scenes_from_ids(
 ) -> pl.DataFrame:
     """
     The PALSAR-2 ScanSAR L2.2 scenes with these IDs (e.g. ALOS2585563700-250327_WBDR2.2GUD; a file name or URL
-    containing one also works), from JAXA's public archive, oldest first: the same columns as search,
+    containing one also works), from JAXA's public archive, oldest first: the same columns as from_aoi,
     footprints included. IDs the archive doesn't have are listed. Also saved as a CSV in ALOS2_GRANULE_CSV_PATH,
     which alos2.download can read; location labels its name.
     """
@@ -423,7 +423,7 @@ def main() -> None:
 
     request_date = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
 
-    search(
+    from_aoi(
         aoi=args.aoi or args.bbox,
         start=args.start,
         end=args.end,

@@ -130,13 +130,13 @@ Each sensor has its own package, with the same modules:
 
 | Module | NISAR (`sar_toolbox.nisar`) | ALOS-2 (`sar_toolbox.alos2`) | Sentinel-1 WV (`sar_toolbox.s1wv`) | Sentinel-1 IW/EW GRD (`sar_toolbox.s1grd`) |
 |---|---|---|---|---|
-| `search` | `search` | `search` | `search` | `search` (`mode="iw"` or `"ew"`) |
+| `search` | `from_aoi` | `from_aoi` | `from_aoi` | `from_aoi` (`mode="iw"` or `"ew"`) |
 | `search` (by ID) | `scenes_from_ids` | `scenes_from_ids` | `vignettes_from_ids` | `scenes_from_ids` (IW and EW mixed) |
 | `download` | `download_scenes` | `download_scenes` | `download_vignettes` | `download_scenes` |
 | `convert` | `convert_scene_to_geotiff` | `convert_scene_to_geotiff` | `convert_vignette_to_geotiff` | `convert_scene_to_geotiff` |
 | `config` | data subfolders, product layouts, limits | data subfolders, calibration, speckle ENL | data subfolders, calibration, speckle ENL | data subfolders, calibration, per-mode product type, pixel size, speckle ENL and remote-read limit |
 
-Sentinel-1 IW GRDH and EW GRDM share one package, `sar_toolbox.s1grd`, with the same modules and function names as ALOS-2 (`search`, `download_scenes`, `convert_scene_to_geotiff`).
+Sentinel-1 IW GRDH and EW GRDM share one package, `sar_toolbox.s1grd`, with the same modules and function names as ALOS-2 (`from_aoi`, `download_scenes`, `convert_scene_to_geotiff`).
 
 Other useful pieces:
 - `sar_toolbox.utils.variables.SEARCH_AOIS`: the AOIs (test AOIs plus your `aois.py`), each with a `"bbox"` string
@@ -147,8 +147,8 @@ Other useful pieces:
 The `access` modules hold the all-in-one command-line runs (`nisar-access`, ...). From Python, chain search, download and convert yourself as below.
 
 Things to know:
-- **Search** functions take an AOI and `YYYY-MM-DD` dates (both inclusive), and save what they find as a CSV in the data folder. The AOI can be:
-  - a name from `SEARCH_AOIS`, e.g. `search("drc-test-area", ...)`
+- **Search** functions (`from_aoi`) take an AOI and `YYYY-MM-DD` dates (both inclusive), and save what they find as a CSV in the data folder. The AOI can be:
+  - a name from `SEARCH_AOIS`, e.g. `from_aoi("drc-test-area", ...)`
   - a bbox string, `"min_lon,min_lat,max_lon,max_lat"`, or a tuple or list of those four numbers
   - any [shapely](https://shapely.readthedocs.io/) geometry in longitude/latitude (EPSG:4326), e.g. a polygon from a GeoJSON (`gpd.read_file(path).to_crs(4326).union_all()`) or a point
 
@@ -181,7 +181,7 @@ Things to know:
   import os
   os.environ["SAR_TOOLBOX_DATA_DIR"] = "/path/to/sar-toolbox-data"
 
-  from sar_toolbox.alos2.search import search  # noqa: E402
+  from sar_toolbox.alos2.search import from_aoi  # noqa: E402
   ```
 
 ## ALOS-2: search, then crop straight from JAXA's bucket
@@ -192,10 +192,10 @@ No login needed. Passing a scene's URL (from the search results) with a crop rea
 import polars as pl
 
 from sar_toolbox.alos2.convert import convert_scene_to_geotiff
-from sar_toolbox.alos2.search import search
+from sar_toolbox.alos2.search import from_aoi
 
 aoi = "drc-test-area"
-res = search(aoi, "2024-01-01", "2024-06-30")
+res = from_aoi(aoi, "2024-01-01", "2024-06-30")
 print(res)  # summary: number of scenes, dates, AOI, where the CSV was saved
 
 # Dual-pol scenes only (those with HV), oldest to newest
@@ -219,10 +219,10 @@ Needs `EARTHDATA_TOKEN`. As with ALOS-2, a URL plus a crop reads only the AOI ov
 import polars as pl
 
 from sar_toolbox.nisar.convert import convert_scene_to_geotiff
-from sar_toolbox.nisar.search import search
+from sar_toolbox.nisar.search import from_aoi
 
 aoi = "wva-test-area"
-res = search(aoi, "2025-11-01", "2026-11-30", processing_level="GCOV")
+res = from_aoi(aoi, "2025-11-01", "2026-11-30", processing_level="GCOV")
 descending = res.filter(pl.col("Orbit Direction") == "DESCENDING")
 
 # Read just the AOI from each scene (frequency B is lower resolution and much smaller than A)
@@ -241,10 +241,10 @@ Searching needs no login; downloading needs `EARTHDATA_TOKEN` (from ASF, the def
 
 ```python
 from sar_toolbox.s1wv.convert import convert_vignette_to_geotiff
-from sar_toolbox.s1wv.search import search
+from sar_toolbox.s1wv.search import from_aoi
 
 aoi = "s1wv-timor-sea-test-area"
-res = search(aoi, "2025-02-01", "2025-02-28")
+res = from_aoi(aoi, "2025-02-01", "2025-02-28")
 
 # One row per vignette; from ASF, or source="cdse" to use CDSE
 downloaded = res.download()
@@ -261,10 +261,10 @@ Same login as WV. Each polarization is its own measurement file (~430–590 MB f
 import polars as pl
 
 from sar_toolbox.s1grd.convert import convert_scene_to_geotiff
-from sar_toolbox.s1grd.search import search
+from sar_toolbox.s1grd.search import from_aoi
 
 aoi = "leaky-infrastructure-70111"
-res = search(aoi, "2026-10-01", "2026-10-12", mode="iw")
+res = from_aoi(aoi, "2026-10-01", "2026-10-12", mode="iw")
 online = res.filter(pl.col("Online"), polarizations="VH")
 
 downloaded = online.head(1).download()  # VH only, from the filter
