@@ -1,6 +1,6 @@
 """
 Search the CDSE catalogue for Sentinel-1 GRD scenes, IW GRDH or EW GRDM (--mode iw or --mode ew), one row per
-product.
+product: by AOI and dates (search) or by product name (scenes_from_ids).
 """
 
 import argparse
@@ -20,6 +20,7 @@ from sar_toolbox.s1grd.config import (
     S1_GRD_GRANULE_CSV_PATH,
     GrdSettings,
     mode_settings,
+    settings_from_name,
 )
 from sar_toolbox.s1grd.download import download_scenes
 from sar_toolbox.utils.geometry import centre_lon_lat, unwrap_antimeridian
@@ -53,6 +54,18 @@ SCHEMA = {
     "Footprint WKT": pl.String,
 }
 
+# Product names looked up per catalogue request in scenes_from_ids, which keeps each request URL a few KB long
+NAMES_PER_REQUEST = 20
+
+
+def product_type_filter(settings: GrdSettings) -> str:
+    """Sentinel-1 products of this type (CDSE's COG copy, e.g. IW_GRDH_1S-COG)."""
+    return (
+        "Collection/Name eq 'SENTINEL-1'"
+        " and Attributes/OData.CSC.StringAttribute/any("
+        f"att:att/Name eq 'productType' and att/OData.CSC.StringAttribute/Value eq '{settings.product_type}')"
+    )
+
 
 def odata_filter(
     settings: GrdSettings, aoi: BaseGeometry, start: date, end: date
@@ -60,13 +73,25 @@ def odata_filter(
     """Products of this type intersecting the AOI and starting between start and end (both inclusive, UTC)."""
     end_exclusive = end + timedelta(days=1)
     return (
-        "Collection/Name eq 'SENTINEL-1'"
-        " and Attributes/OData.CSC.StringAttribute/any("
-        f"att:att/Name eq 'productType' and att/OData.CSC.StringAttribute/Value eq '{settings.product_type}')"
-        f" and OData.CSC.Intersects(area=geography'SRID=4326;{aoi.wkt}')"
+        product_type_filter(settings)
+        + f" and OData.CSC.Intersects(area=geography'SRID=4326;{aoi.wkt}')"
         f" and ContentDate/Start ge {start.isoformat()}T00:00:00.000Z"
         f" and ContentDate/Start lt {end_exclusive.isoformat()}T00:00:00.000Z"
     )
+
+
+def base_name(name: str) -> str:
+    """
+    A product name without .zip, .SAFE or _COG, so ESA's name for a product (S1A_IW_GRDH_1SDV_..._ABCD) and CDSE's
+    COG copy of it (..._ABCD_COG.SAFE) compare equal.
+    """
+    return name.strip().removesuffix(".zip").removesuffix(".SAFE").removesuffix("_COG")
+
+
+def names_filter(settings: GrdSettings, names: list[str]) -> str:
+    """Products of this type named any of names (base names: each matches the product's COG copy)."""
+    any_name = " or ".join(f"startswith(Name,'{name}')" for name in names)
+    return product_type_filter(settings) + f" and ({any_name})"
 
 
 def dedupe_reprocessed(products: list[dict]) -> list[dict]:
@@ -100,6 +125,25 @@ def scene_row(product: dict) -> dict:
         "Center Lat": centre_lat,
         "Footprint WKT": unwrap_antimeridian(footprint).wkt,
     }
+
+
+def print_summary(df: pl.DataFrame) -> None:
+    """Print how many scenes are offline, and the main columns of every scene."""
+    offline = df.filter(~pl.col("Online")).height
+    if offline:
+        print(
+            f"{offline} scenes are offline and can't be downloaded until CDSE restores them"
+        )
+    print(
+        df.select(
+            "Granule Name",
+            "Product Start",
+            "Polarization",
+            "Orbit Direction",
+            "Relative Orbit",
+            "Online",
+        )
+    )
 
 
 @dataclass(frozen=True, eq=False, repr=False, kw_only=True)
@@ -207,21 +251,7 @@ def search(
     df.write_csv(csv_path)
     if df.is_empty():
         print(f"No {settings.label} scenes intersect this AOI in the date range.")
-    offline = df.filter(~pl.col("Online")).height
-    if offline:
-        print(
-            f"{offline} scenes are offline and can't be downloaded until CDSE restores them"
-        )
-    print(
-        df.select(
-            "Granule Name",
-            "Product Start",
-            "Polarization",
-            "Orbit Direction",
-            "Relative Orbit",
-            "Online",
-        )
-    )
+    print_summary(df)
     return SearchResult(
         scenes=df,
         aoi=aoi,
@@ -233,6 +263,63 @@ def search(
         polarizations=polarizations,
         mode=mode,
     )
+
+
+def scenes_from_ids(
+    names: list[str],
+    request_info: str = REQUEST_DATE,
+    location: str | None = None,
+) -> pl.DataFrame:
+    """
+    The IW GRDH and EW GRDM scenes with these product names (the two modes can be mixed), from the CDSE catalogue,
+    oldest first: the same columns as search, footprints included. A name can be ESA's
+    (S1A_IW_GRDH_1SDV_..._ABCD) or CDSE's COG copy (..._ABCD_COG), with or without .SAFE; either way the row is
+    the COG copy, which is what s1grd downloads. Names the catalogue doesn't have are listed. Also saved as a CSV
+    in S1_GRD_GRANULE_CSV_PATH, which s1grd.download can read; location labels its name.
+    """
+    wanted = list(dict.fromkeys(base_name(name) for name in names))
+    if not wanted:
+        raise ValueError("give at least one product name")
+    by_mode: dict[GrdSettings, list[str]] = {}
+    not_grd = []
+    for name in wanted:
+        try:
+            by_mode.setdefault(settings_from_name(name), []).append(name)
+        except ValueError:
+            not_grd.append(name)
+    if not_grd:
+        raise ValueError(
+            "these aren't Sentinel-1 IW GRDH or EW GRDM product names: "
+            + ", ".join(not_grd)
+        )
+
+    products = []
+    with SyncClientBuilder().timeout(timedelta(seconds=120)).build() as client:
+        for settings, mode_names in by_mode.items():
+            for i in range(0, len(mode_names), NAMES_PER_REQUEST):
+                batch = mode_names[i : i + NAMES_PER_REQUEST]
+                products += cdse.search_products(client, names_filter(settings, batch))
+    products = dedupe_reprocessed(products)
+
+    df = pl.DataFrame([scene_row(p) for p in products], schema=SCHEMA).sort(
+        "Product Start"
+    )
+
+    location_part = f"_{location}" if location is not None else ""
+    S1_GRD_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
+    df.write_csv(
+        S1_GRD_GRANULE_CSV_PATH
+        / f"S1_GRD{location_part}_from_ids_requestMade{request_info}.csv"
+    )
+    found = {base_name(p["Name"]) for p in products}
+    missing = [name for name in wanted if name not in found]
+    if missing:
+        print(
+            f"{len(missing)} of {len(wanted)} names aren't in the CDSE catalogue: "
+            + ", ".join(missing)
+        )
+    print_summary(df)
+    return df
 
 
 def add_mode_argument(parser: argparse.ArgumentParser) -> None:

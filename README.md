@@ -131,6 +131,7 @@ Each sensor has its own package, with the same modules:
 | Module | NISAR (`sar_toolbox.nisar`) | ALOS-2 (`sar_toolbox.alos2`) | Sentinel-1 WV (`sar_toolbox.s1wv`) | Sentinel-1 IW/EW GRD (`sar_toolbox.s1grd`) |
 |---|---|---|---|---|
 | `search` | `search` | `search` | `search` | `search` (`mode="iw"` or `"ew"`) |
+| `search` (by ID) | `scenes_from_ids` | `scenes_from_ids` | `vignettes_from_ids` | `scenes_from_ids` (IW and EW mixed) |
 | `download` | `download_scenes` | `download_scenes` | `download_vignettes` | `download_scenes` |
 | `convert` | `convert_scene_to_geotiff` | `convert_scene_to_geotiff` | `convert_vignette_to_geotiff` | `convert_scene_to_geotiff` |
 | `config` | data subfolders, product layouts, limits | data subfolders, calibration, speckle ENL | data subfolders, calibration, speckle ENL | data subfolders, calibration, per-mode product type, pixel size, speckle ENL and remote-read limit |
@@ -139,6 +140,7 @@ Sentinel-1 IW GRDH and EW GRDM share one package, `sar_toolbox.s1grd`, with the 
 
 Other useful pieces:
 - `sar_toolbox.utils.variables.SEARCH_AOIS`: the AOIs (test AOIs plus your `aois.py`), each with a `"bbox"` string
+- `sar_toolbox.utils.geometry.footprints`: any search or lookup table as a GeoDataFrame of scene footprints (see [Scene footprints](#scene-footprints-from-a-search-or-a-list-of-scene-ids))
 - `sar_toolbox.processing.speckle.speckle_filter`: Lee, Kuan and refined Lee speckle filters on numpy arrays; `estimate_enl` measures an image's equivalent number of looks
 - `sar_toolbox.processing.cfar.detect_geotiff` / `detect_array`: Global Fishing Watch's CFAR vessel and platform detector
 
@@ -150,7 +152,7 @@ Things to know:
   - a bbox string, `"min_lon,min_lat,max_lon,max_lat"`, or a tuple or list of those four numbers
   - any [shapely](https://shapely.readthedocs.io/) geometry in longitude/latitude (EPSG:4326), e.g. a polygon from a GeoJSON (`gpd.read_file(path).to_crs(4326).union_all()`) or a point
 
-  Scenes are matched against the geometry itself, not just its bounding box. A very detailed geometry (over 200 vertices) is sent to the catalogue as its convex hull or bounding box, to keep the request short. Searches that have each scene's footprint (ALOS-2 and both Sentinel-1 searches) then drop scenes that miss the geometry itself, while NISAR's may keep a few that only touch the hull or box. `location=` puts a label in the CSV's name; it defaults to the AOI's name when the AOI is given by name. ALOS-2 and Sentinel-1 IW/EW searches also take `polarizations=` (e.g. `"VH"`, or `["VV", "VH"]`): only scenes with every one of them are kept, in both the result and the CSV.
+  Scenes are matched against the geometry itself, not just its bounding box. A very detailed geometry (over 200 vertices) is sent to the catalogue as its convex hull or bounding box, to keep the request short. Every search then drops scenes whose footprint misses the geometry itself. `location=` puts a label in the CSV's name; it defaults to the AOI's name when the AOI is given by name. ALOS-2 and Sentinel-1 IW/EW searches also take `polarizations=` (e.g. `"VH"`, or `["VV", "VH"]`): only scenes with every one of them are kept, in both the result and the CSV.
 
   Each search returns a `SearchResult` (defined in its `search` module), which holds:
   - `.scenes`: the scenes found, as a [polars](https://docs.pola.rs/) DataFrame, one row per scene (per vignette for Sentinel-1 WV). It's the same table as the CSV.
@@ -163,6 +165,8 @@ Things to know:
   - `result.with_scenes(df)`: for anything else, do it to `result.scenes` with polars and pass the DataFrame back. Its rows must be scenes the result already has; extra columns (e.g. from a join) are kept.
 
   A narrowed result's summary says e.g. `2 of 4 scenes`. Only the search itself is saved as a CSV.
+- **Lookup by ID** functions (`scenes_from_ids`, `vignettes_from_ids`) take a list of scene names instead of an AOI, and return the same table as search (as a DataFrame) and a CSV, for scenes you already know (e.g. from Cerulean). Names that aren't found are listed.
+- Every search and lookup table has a **`Footprint WKT`** column: each scene's footprint in lon/lat, from the scene's own catalogue.
 - **Download** with `result.download()`: it downloads the result's scenes (and, for ALOS-2 and Sentinel-1 IW/EW, only its polarizations, if set) to the data folder, skipping files already there, and returns a new result with the files attached:
   - `.scenes` gains a column per polarization holding each scene's file path (`VV File`, `VH File`, … for Sentinel-1 IW/EW; `HH File`, `HV File`, and `MSK File` with `mask=True`, for ALOS-2), or a single `File` column (NISAR, Sentinel-1 WV). A cell is empty where the download failed or the scene doesn't have that polarization, so e.g. `.filter(pl.col("VH File").is_not_null())` keeps only the scenes that downloaded.
   - `.files` lists every downloaded path, scene by scene, and the summary adds `Downloaded: N files`.
@@ -274,6 +278,36 @@ geotiffs = [
 ```
 
 `s1-grd-access --crop` reads small crops remotely instead of downloading whole files. From Python, `convert_scene_to_geotiff` does the same when given a measurement file's CDSE URL; see `process_scene` in `sar_toolbox/s1grd/access.py`.
+
+## Scene footprints: from a search or a list of scene IDs
+
+Each footprint comes from the scene's own catalogue, with no downloads and no login: the CDSE catalogue for Sentinel-1, each scene's STAC item in JAXA's bucket for ALOS-2, and ASF for NISAR (whose CSV has no footprints, so the same search is also made as GeoJSON). `footprints(df)` turns any of the tables into a GeoDataFrame, for mapping or spatial work:
+
+```python
+from sar_toolbox.alos2 import search as alos2
+from sar_toolbox.nisar import search as nisar
+from sar_toolbox.s1grd import search as s1grd
+from sar_toolbox.utils.geometry import footprints
+
+# Scene IDs you already have, per sensor
+s1 = s1grd.scenes_from_ids(["S1C_IW_GRDH_1SDV_20261005T174047_..._COG"])
+palsar = alos2.scenes_from_ids(["ALOS2639383700-260326_WBDR2.2GUD"])
+gcov = nisar.scenes_from_ids(["NISAR_L2_PR_GCOV_033_057_A_175_2005_DHDH_A_..._001"])
+
+gdf = footprints(s1)  # GeoDataFrame, EPSG:4326
+gdf.total_bounds
+```
+
+What each lookup takes (a file name or URL containing the ID also works, except for Sentinel-1 IW/EW):
+
+| Sensor | IDs | Notes |
+|---|---|---|
+| Sentinel-1 IW/EW | Product names, ESA's (`..._ABCD`) or CDSE's COG copy (`..._ABCD_COG`), with or without `.SAFE` | Rows are the COG copy, which is what `s1grd` downloads |
+| Sentinel-1 WV | Product names (all their vignettes) or ESA's vignette names (`s1a-wv1-slc-vv-...-003`, one vignette) | A vignette's footprint is the catalogue's at its image number; the row's `Vignette Name` makes `download_vignettes` fetch exactly that file |
+| ALOS-2 | Scene IDs (`ALOS2585563700-250327_WBDR2.2GUD`) | |
+| NISAR | Granule names of the product types search offers (GCOV, GSLC, ...) | Any release; RSLC isn't offered yet (see the note in `nisar/config.py`) |
+
+A footprint crossing the antimeridian is kept as two copies, one each side of ±180°, so it maps correctly but measures twice its area.
 
 ## Working with the results
 

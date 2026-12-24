@@ -46,6 +46,34 @@ NEW_TOKEN_STEPS = (
 )
 
 
+def search_url(
+    dataset: str,
+    processing_level: str,
+    bbox: str | None,
+    start: str,
+    end: str,
+    data_maturity: str | None,
+    out: str,
+    url_base: str,
+    intersects_with: str | None = None,
+) -> str:
+    """
+    The search API URL for granules of one dataset and product type intersecting bbox, or instead the WKT
+    geometry intersects_with, with results in format out.
+    """
+    if (bbox is None) == (intersects_with is None):
+        raise ValueError("give exactly one of bbox and intersects_with")
+    params = {"dataset": dataset, "processingLevel": processing_level}
+    if data_maturity is not None:
+        params["dataMaturity"] = data_maturity
+    params |= (
+        {"bbox": bbox} if bbox is not None else {"intersectsWith": intersects_with}
+    )
+    params |= {"start": start, "end": end, "output": out}
+    # WKT has spaces and parentheses, so values are URL-encoded (commas are kept as they are, as before)
+    return f"{url_base}?{urllib.parse.urlencode(params, safe=',')}"
+
+
 def search_granules(
     dataset: str,
     processing_level: str,
@@ -63,18 +91,80 @@ def search_granules(
     (YYYY-MM-DD). data_maturity is only sent when given (NISAR uses it; most datasets don't). Results are read
     as CSV, so out must be "csv".
     """
-    if (bbox is None) == (intersects_with is None):
-        raise ValueError("give exactly one of bbox and intersects_with")
-    params = {"dataset": dataset, "processingLevel": processing_level}
-    if data_maturity is not None:
-        params["dataMaturity"] = data_maturity
-    params |= (
-        {"bbox": bbox} if bbox is not None else {"intersectsWith": intersects_with}
+    return pl.read_csv(
+        search_url(
+            dataset,
+            processing_level,
+            bbox,
+            start,
+            end,
+            data_maturity,
+            out,
+            url_base,
+            intersects_with,
+        )
     )
-    params |= {"start": start, "end": end, "output": out}
-    # WKT has spaces and parentheses, so values are URL-encoded (commas are kept as they are, as before)
-    query = urllib.parse.urlencode(params, safe=",")
-    return pl.read_csv(f"{url_base}?{query}")
+
+
+def search_features(
+    dataset: str,
+    processing_level: str,
+    bbox: str | None,
+    start: str,
+    end: str,
+    data_maturity: str | None = None,
+    url_base: str = ASF_API_BASE,
+    intersects_with: str | None = None,
+) -> list[dict]:
+    """
+    The same search as search_granules, as GeoJSON features: each granule's footprint (feature["geometry"]) and
+    its name (feature["properties"]["sceneName"], the CSV's "Granule Name"). For datasets whose CSV has no
+    footprints, such as NISAR.
+    """
+    return read_features(
+        search_url(
+            dataset,
+            processing_level,
+            bbox,
+            start,
+            end,
+            data_maturity,
+            "geojson",
+            url_base,
+            intersects_with,
+        )
+    )
+
+
+def granule_list_url(names: list[str], out: str, url_base: str) -> str:
+    """The search API URL for the granules with these exact names (any dataset), with results in format out."""
+    return f"{url_base}?granule_list={','.join(names)}&output={out}"
+
+
+def granules_by_name(
+    names: list[str], out: str = ASF_OUT, url_base: str = ASF_API_BASE
+) -> pl.DataFrame:
+    """
+    The granules with these exact names, with the same columns as search_granules; names ASF doesn't have are
+    left out. Results are read as CSV, so out must be "csv".
+    """
+    return pl.read_csv(granule_list_url(names, out, url_base))
+
+
+def features_by_name(names: list[str], url_base: str = ASF_API_BASE) -> list[dict]:
+    """The granules with these exact names as GeoJSON features, like search_features."""
+    return read_features(granule_list_url(names, "geojson", url_base))
+
+
+def read_features(url: str) -> list[dict]:
+    """The GeoJSON features a search API URL (with output=geojson) returns."""
+    with SyncClientBuilder().timeout(timedelta(seconds=120)).build() as client:
+        resp = client.get(url).build().send()
+    if resp.status != 200:
+        raise RuntimeError(
+            f"{resp.status} from the ASF search API: {resp.text()[:300]}"
+        )
+    return resp.json()["features"]
 
 
 # DOWNLOADS
