@@ -1,4 +1,10 @@
+"""
+Search the CDSE catalogue for Sentinel-1 Wave mode (WV) SLC vignettes, one row per vignette: by AOI and dates
+(search_vignettes) or by product or vignette name (vignettes_from_ids).
+"""
+
 import argparse
+import re
 from datetime import UTC, date, datetime, timedelta
 
 import polars as pl
@@ -18,10 +24,12 @@ from sar_toolbox.utils.variables import (
 )
 
 # One row per vignette: a WV product holds ~10-180 vignettes (~20 x 20 km, ~100 km apart along the orbit),
-# and only those that intersect the AOI are listed
+# and only those that intersect the AOI are listed. "Vignette Name" is ESA's name for the vignette (its
+# measurement file, without .tiff), filled in when it was looked up by that name.
 SCHEMA = {
     "Granule Name": pl.String,
     "Vignette": pl.Int32,
+    "Vignette Name": pl.String,
     "Product Id": pl.String,
     "Platform": pl.String,
     "Product Start": pl.Datetime("us", "UTC"),
@@ -34,18 +42,48 @@ SCHEMA = {
     "Footprint WKT": pl.String,
 }
 
+# A WV product name, e.g. S1A_WV_SLC__1SSV_20260615T000146_20260615T002859_059123_0757AB_1A2B
+PRODUCT_RE = re.compile(
+    r"S1[A-D]_WV_SLC__1S[SD][HV]_\d{8}T\d{6}_\d{8}T\d{6}_\d{6}_[0-9A-F]{6}_[0-9A-F]{4}"
+)
+# ESA's name for one vignette (its measurement file), e.g. s1a-wv1-slc-vv-20260615t000227-20260615t000230-059123-
+# 0757ab-003: mission, swath, polarization, start, stop, absolute orbit, datatake ID and image number. The
+# mission, orbit and datatake ID also appear in its product's name, and the image number is the vignette's place
+# in the product (1 = first acquired).
+VIGNETTE_RE = re.compile(
+    r"(s1[a-d])-wv[12]-slc-[hv]{2}-\d{8}t\d{6}-\d{8}t\d{6}-(\d{6})-([0-9a-f]{6})-(\d{3})"
+)
+# Clauses (one per product) per catalogue request in vignettes_from_ids, which keeps each request URL a few KB long
+NAMES_PER_REQUEST = 20
+
+
+def product_type_filter() -> str:
+    """Sentinel-1 WV SLC products."""
+    return (
+        "Collection/Name eq 'SENTINEL-1'"
+        " and Attributes/OData.CSC.StringAttribute/any("
+        f"att:att/Name eq 'productType' and att/OData.CSC.StringAttribute/Value eq '{S1WV_PRODUCT_TYPE}')"
+    )
+
 
 def odata_filter(aoi: Polygon, start: date, end: date) -> str:
     """WV SLC products intersecting the AOI and starting between start and end (both inclusive, UTC)."""
     end_exclusive = end + timedelta(days=1)
     return (
-        "Collection/Name eq 'SENTINEL-1'"
-        " and Attributes/OData.CSC.StringAttribute/any("
-        f"att:att/Name eq 'productType' and att/OData.CSC.StringAttribute/Value eq '{S1WV_PRODUCT_TYPE}')"
-        f" and OData.CSC.Intersects(area=geography'SRID=4326;{aoi.wkt}')"
+        product_type_filter()
+        + f" and OData.CSC.Intersects(area=geography'SRID=4326;{aoi.wkt}')"
         f" and ContentDate/Start ge {start.isoformat()}T00:00:00.000Z"
         f" and ContentDate/Start lt {end_exclusive.isoformat()}T00:00:00.000Z"
     )
+
+
+def product_name_parts(m: re.Match) -> tuple[str, str]:
+    """
+    For a vignette (a VIGNETTE_RE match), what its product's name starts with (mission) and contains (orbit and
+    datatake ID), e.g. ("S1A_WV_", "_059123_0757AB_").
+    """
+    mission, orbit, datatake, _ = m.groups()
+    return f"{mission.upper()}_WV_", f"_{orbit}_{datatake.upper()}_"
 
 
 def dedupe_reprocessed(products: list[dict]) -> list[dict]:
@@ -58,22 +96,24 @@ def dedupe_reprocessed(products: list[dict]) -> list[dict]:
     return list(latest.values())
 
 
-def vignette_rows(product: dict, aoi: Polygon) -> list[dict]:
-    """The product's vignettes that intersect the AOI. Footprint parts are in acquisition order, so a part's
-    index is the vignette number s1wv.download uses to find its measurement file (and checks against the annotation)."""
+def vignette_rows(product: dict, aoi: Polygon | None = None) -> list[dict]:
+    """The product's vignettes that intersect the AOI (all of them, without one). Footprint parts are in
+    acquisition order, so a part's index is the vignette number s1wv.download uses to find its measurement file
+    (and checks against the annotation)."""
     attrs = {a["Name"]: a["Value"] for a in product["Attributes"]}
     name = product["Name"].removesuffix(".SAFE")
     parts = shapely.get_parts(shape(product["GeoFootprint"]))
     rows = []
     for i, part in enumerate(parts):
         footprint = unwrap_antimeridian(part)
-        if not footprint.intersects(aoi):
+        if aoi is not None and not footprint.intersects(aoi):
             continue
         centre_lon, centre_lat = centre_lon_lat(part)
         rows.append(
             {
                 "Granule Name": name,
                 "Vignette": i,
+                "Vignette Name": None,
                 "Product Id": product["Id"],
                 "Platform": f"Sentinel-1{attrs.get('platformSerialIdentifier', '')}",
                 "Product Start": datetime.fromisoformat(
@@ -89,6 +129,28 @@ def vignette_rows(product: dict, aoi: Polygon) -> list[dict]:
             }
         )
     return rows
+
+
+def print_summary(df: pl.DataFrame) -> None:
+    """Print how many vignettes are in offline products, and the main columns of every vignette."""
+    offline = df.filter(~pl.col("Online")).height
+    if offline:
+        print(
+            f"{offline} vignettes are in products offline at CDSE: --source cdse can't download them until CDSE "
+            "restores them (ASF, the default, isn't affected)"
+        )
+    print(
+        df.select(
+            "Granule Name",
+            "Vignette",
+            "Vignette Name",
+            "Product Start",
+            "Polarization",
+            "Center Lon",
+            "Center Lat",
+            "Online",
+        )
+    )
 
 
 def search_vignettes(
@@ -123,24 +185,104 @@ def search_vignettes(
             "bbox, but their vignettes miss it). WV only images the open ocean, in ~20 km vignettes ~100 km "
             "apart, so a small AOI is often missed; a larger AOI or a longer date range helps."
         )
-    offline = df.filter(~pl.col("Online")).height
-    if offline:
-        print(
-            f"{offline} vignettes are in products offline at CDSE: --source cdse can't download them until CDSE "
-            "restores them (ASF, the default, isn't affected)"
+    print_summary(df)
+
+    return df
+
+
+def vignettes_from_ids(
+    ids: list[str],
+    request_info: str = REQUEST_DATE,
+    location: str | None = None,
+) -> pl.DataFrame:
+    """
+    WV vignettes by name, from the CDSE catalogue, oldest first: the same columns as search_vignettes, footprints
+    included. Each id is either:
+    - a product name (S1A_WV_SLC__1SSV_..._1A2B, with or without .SAFE): all its vignettes
+    - ESA's name for one vignette, its measurement file (s1a-wv1-slc-vv-...-003, with or without .tiff; a path
+      or URL containing one also works): that vignette, with "Vignette Name" filled in
+    A vignette's footprint is the catalogue's for its place in the product (its image number). The catalogue
+    doesn't name its footprints, so this is the right one as long as its footprints and the product's files are
+    in the same order. Names that aren't found are listed. Also saved as a CSV in S1WV_GRANULE_CSV_PATH, which
+    s1wv.download can read; location labels its name.
+    """
+    product_names: list[str] = []
+    vignettes: dict[str, re.Match] = {}  # ESA vignette name -> its VIGNETTE_RE match
+    not_ids = []
+    for value in ids:
+        if m := VIGNETTE_RE.search(value.lower()):
+            vignettes.setdefault(m.group(0), m)
+        elif m := PRODUCT_RE.search(value):
+            if m.group(0) not in product_names:
+                product_names.append(m.group(0))
+        else:
+            not_ids.append(value)
+    if not_ids:
+        raise ValueError(
+            "these aren't WV product names (S1A_WV_SLC__1SSV_...) or vignette names (s1a-wv1-slc-vv-...): "
+            + ", ".join(not_ids)
         )
-    print(
-        df.select(
-            "Granule Name",
-            "Vignette",
-            "Product Start",
-            "Polarization",
-            "Center Lon",
-            "Center Lat",
-            "Online",
+    if not product_names and not vignettes:
+        raise ValueError("give at least one product or vignette name")
+
+    # One catalogue clause per product: the named ones, and the ones holding the named vignettes
+    clauses = [f"startswith(Name,'{name}')" for name in product_names]
+    for m in vignettes.values():
+        starts, contains = product_name_parts(m)
+        clauses.append(f"(startswith(Name,'{starts}') and contains(Name,'{contains}'))")
+    clauses = list(dict.fromkeys(clauses))
+    products = []
+    with SyncClientBuilder().timeout(timedelta(seconds=120)).build() as client:
+        for i in range(0, len(clauses), NAMES_PER_REQUEST):
+            batch = clauses[i : i + NAMES_PER_REQUEST]
+            products += cdse.search_products(
+                client, product_type_filter() + f" and ({' or '.join(batch)})"
+            )
+    products = dedupe_reprocessed(products)
+    product_vignettes = {
+        p["Name"].removesuffix(".SAFE"): vignette_rows(p) for p in products
+    }
+
+    rows, missing = [], {}
+    for v, m in vignettes.items():
+        starts, contains = product_name_parts(m)
+        name = next(
+            (n for n in product_vignettes if n.startswith(starts) and contains in n),
+            None,
         )
+        image = int(m.group(4))
+        if name is None:
+            missing[v] = "its product isn't in the CDSE catalogue"
+        elif image > len(product_vignettes[name]):
+            missing[v] = f"{name} has only {len(product_vignettes[name])} vignettes"
+        else:
+            rows.append(product_vignettes[name][image - 1] | {"Vignette Name": v})
+    for name in product_names:
+        if name in product_vignettes:
+            rows += product_vignettes[name]
+        else:
+            missing[name] = "not in the CDSE catalogue"
+
+    # A vignette named both itself and through its product is listed once (the first, which has its name)
+    df = (
+        pl.DataFrame(rows, schema=SCHEMA)
+        .unique(subset=["Granule Name", "Vignette"], keep="first", maintain_order=True)
+        .sort("Product Start", "Vignette")
     )
 
+    location_part = f"_{location}" if location is not None else ""
+    S1WV_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
+    df.write_csv(
+        S1WV_GRANULE_CSV_PATH
+        / f"S1_{S1WV_PRODUCT_TYPE.rstrip('_')}{location_part}_vignettes_from_ids_requestMade{request_info}.csv"
+    )
+    if missing:
+        print(
+            f"{len(missing)} of {len(product_names) + len(vignettes)} names weren't found:"
+        )
+        for name, why in missing.items():
+            print(f"  {name}: {why}")
+    print_summary(df)
     return df
 
 

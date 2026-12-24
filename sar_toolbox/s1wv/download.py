@@ -141,7 +141,10 @@ def resolve_vignette(product, row: dict) -> str:
     Measurement file name for one vignette (one row of the search CSV), cached as vignette_<n>.json in the
     product folder. Measurement files sorted by start time line up with the footprint's vignettes; the
     vignette's annotation confirms the pairing, and if it's off, every vignette is located from its annotation.
+    A row looked up by ESA's vignette name (s1wv.search.vignettes_from_ids) already names its file.
     """
+    if row.get("Vignette Name"):
+        return f"{row['Vignette Name']}.tiff"
     name, vignette = row["Granule Name"], row["Vignette"]
     cache = product_dir(name) / f"vignette_{vignette:03d}.json"
     if cache.exists():

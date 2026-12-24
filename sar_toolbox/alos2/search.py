@@ -114,16 +114,49 @@ def list_scene_ids(client, orbit_lo: int, orbit_hi: int) -> list[str]:
         query["continuation-token"] = token.text
 
 
-def fetch_footprint(client, scene_id: str):
-    """Scene footprint from its STAC item. The rest of the item has known defects, so only geometry is used."""
+def fetch_footprint(client, scene_id: str, missing_ok: bool = False):
+    """
+    Scene footprint from its STAC item. The rest of the item has known defects, so only geometry is used.
+    missing_ok=True returns None for a scene that isn't in the archive, instead of raising.
+    """
     resp = (
         client.get(f"{JAXA_L22_BUCKET_URL}/{JAXA_L22_PREFIX}{scene_id}.json")
         .build()
         .send()
     )
+    if missing_ok and resp.status in (403, 404):
+        return None
     if resp.status != 200:
         raise RuntimeError(f"{resp.status} for {scene_id}.json")
     return unwrap_antimeridian(shape(resp.json()["geometry"]))
+
+
+def scene_row(scene: dict, footprint) -> dict:
+    """A table row: a scene parsed from its ID (parse_scene_id), plus its file URLs and footprint."""
+    base = f"{JAXA_L22_BUCKET_URL}/{JAXA_L22_PREFIX}"
+    return scene | {
+        "URL": f"{base}{scene['Granule Name']}_HH_SLP.tif",
+        "HV URL": f"{base}{scene['Granule Name']}_HV_SLP.tif"
+        if scene["Polarization"] == "HH+HV"
+        else None,
+        "MSK URL": f"{base}{scene['Granule Name']}_MSK.tif",
+        "Footprint WKT": footprint.wkt,
+    }
+
+
+def print_summary(df: pl.DataFrame) -> None:
+    """Print the main columns of every scene."""
+    print(
+        df.select(
+            [
+                "Granule Name",
+                "Acquisition Date",
+                "Beam Mode",
+                "Polarization",
+                "URL",
+            ]
+        )
+    )
 
 
 def search_scenes(
@@ -165,17 +198,8 @@ def search_scenes(
                 )
             )
 
-    base = f"{JAXA_L22_BUCKET_URL}/{JAXA_L22_PREFIX}"
     rows = [
-        scene
-        | {
-            "URL": f"{base}{scene['Granule Name']}_HH_SLP.tif",
-            "HV URL": f"{base}{scene['Granule Name']}_HV_SLP.tif"
-            if scene["Polarization"] == "HH+HV"
-            else None,
-            "MSK URL": f"{base}{scene['Granule Name']}_MSK.tif",
-            "Footprint WKT": footprint.wkt,
-        }
+        scene_row(scene, footprint)
         for scene, footprint in zip(candidates, footprints)
         if footprint.intersects(aoi)
     ]
@@ -193,18 +217,64 @@ def search_scenes(
             "archive mostly covers tropical land, coasts and polar regions; open ocean and much of "
             "the US, Europe and the Middle East are rarely or never observed."
         )
-    print(
-        df.select(
-            [
-                "Granule Name",
-                "Acquisition Date",
-                "Beam Mode",
-                "Polarization",
-                "URL",
-            ]
-        )
-    )
+    print_summary(df)
 
+    return df
+
+
+def scenes_from_ids(
+    scene_ids: list[str],
+    request_info: str = REQUEST_DATE,
+    location: str | None = None,
+    workers: int = 16,
+) -> pl.DataFrame:
+    """
+    The PALSAR-2 ScanSAR L2.2 scenes with these IDs (e.g. ALOS2585563700-250327_WBDR2.2GUD; a file name or URL
+    containing one also works), from JAXA's public archive, oldest first: the same columns as search_scenes,
+    footprints included. IDs the archive doesn't have are listed. Also saved as a CSV in ALOS2_GRANULE_CSV_PATH,
+    which alos2.download can read; location labels its name.
+    """
+    wanted, not_ids = [], []
+    for value in scene_ids:
+        m = SCENE_RE.search(value)
+        if m is None:
+            not_ids.append(value)
+        elif m.group(0) not in wanted:
+            wanted.append(m.group(0))
+    if not_ids:
+        raise ValueError(
+            "these aren't PALSAR-2 L2.2 scene IDs (like ALOS2585563700-250327_WBDR2.2GUD): "
+            + ", ".join(not_ids)
+        )
+    if not wanted:
+        raise ValueError("give at least one scene ID")
+
+    with SyncClientBuilder().build() as client:
+        with ThreadPoolExecutor(workers) as pool:
+            footprints = list(
+                pool.map(lambda s: fetch_footprint(client, s, missing_ok=True), wanted)
+            )
+
+    rows = [
+        scene_row(parse_scene_id(scene_id), footprint)
+        for scene_id, footprint in zip(wanted, footprints)
+        if footprint is not None
+    ]
+    df = pl.DataFrame(rows, schema=SCHEMA).sort("Acquisition Date")
+
+    location_part = f"_{location}" if location is not None else ""
+    ALOS2_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
+    df.write_csv(
+        ALOS2_GRANULE_CSV_PATH
+        / f"ALOS-2_L2.2{location_part}_from_ids_requestMade{request_info}.csv"
+    )
+    missing = [s for s, footprint in zip(wanted, footprints) if footprint is None]
+    if missing:
+        print(
+            f"{len(missing)} of {len(wanted)} IDs aren't in JAXA's archive: "
+            + ", ".join(missing)
+        )
+    print_summary(df)
     return df
 
 
