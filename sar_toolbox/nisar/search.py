@@ -39,7 +39,7 @@ from sar_toolbox.utils.variables import (
 # A NISAR granule name, e.g. NISAR_L2_PR_GCOV_033_057_A_175_2005_DHDH_A_20261016T045426_20261016T045500_P05023_N_F_
 # J_001; the 4th field is the product type (GCOV)
 GRANULE_RE = re.compile(r"NISAR_L\d_[A-Z]{2}_[A-Z0-9]{4}_\w+")
-# Granule names per ASF request in scenes_from_ids, which keeps each request URL a few KB long
+# Granule names per ASF request in from_ids, which keeps each request URL a few KB long
 NAMES_PER_REQUEST = 20
 
 
@@ -88,11 +88,13 @@ def print_summary(df: pl.DataFrame) -> None:
 
 @dataclass(frozen=True, eq=False, repr=False, kw_only=True)
 class SearchResult(BaseSearchResult):
-    """NISAR granules found by search, with the search that found them."""
+    """NISAR granules found by search or looked up by ID, with how they were found."""
 
     dataset: str
-    processing_level: str  # e.g. GCOV or GSLC
-    data_maturity: str
+    processing_level: str  # e.g. GCOV or GSLC; from IDs, the product types found (e.g. "GCOV+GSLC" if mixed)
+    data_maturity: (
+        str | None
+    )  # None for granules looked up by ID, which aren't limited to one release
 
     row_noun = "granules"
 
@@ -192,18 +194,18 @@ def from_aoi(
     )
 
 
-def scenes_from_ids(
+def from_ids(
     names: list[str],
     url_base: str = ASF_API_BASE,
     request_info: str = REQUEST_DATE,
     location: str | None = None,
-) -> pl.DataFrame:
+) -> SearchResult:
     """
     The NISAR granules with these names (a file name or URL containing one also works), from ASF, oldest first:
     the same columns as from_aoi, footprints included. Product types are those from_aoi offers
     (NISAR_PROCESSING_LEVELS), of any release (no data maturity filter, since the name already says which).
     Names ASF doesn't have are listed. Also saved as a CSV in NISAR_GRANULE_CSV_PATH, which nisar.download can
-    read; location labels its name.
+    read; location labels its name. Returns a SearchResult with no AOI.
     """
     wanted, not_names = [], []
     for value in names:
@@ -237,10 +239,11 @@ def scenes_from_ids(
 
     location_part = f"_{location}" if location is not None else ""
     NISAR_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
-    df.write_csv(
+    csv_path = (
         NISAR_GRANULE_CSV_PATH
         / f"{NISAR_DATASET}{location_part}_from_ids_requestMade{request_info}.csv"
     )
+    df.write_csv(csv_path)
     missing = [n for n in wanted if n not in set(df["Granule Name"])]
     if missing:
         print(
@@ -248,7 +251,17 @@ def scenes_from_ids(
             + ", ".join(missing)
         )
     print_summary(df)
-    return df
+    # The product types found, in the order NISAR_PROCESSING_LEVELS lists them (e.g. "GCOV", or "GCOV+GSLC")
+    found_levels = {n.split("_")[3] for n in df["Granule Name"]}
+    return SearchResult._from_ids(
+        df,
+        csv_path=csv_path,
+        dataset=NISAR_DATASET,
+        processing_level="+".join(
+            p for p in NISAR_PROCESSING_LEVELS if p in found_levels
+        ),
+        data_maturity=None,
+    )
 
 
 def main() -> None:

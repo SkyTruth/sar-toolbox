@@ -10,7 +10,7 @@ NISAR_H5_PATH = DATA_DIRECTORY / "nisar_h5_scenes"
 # ASF SEARCH DEFAULTS (the ASF API itself is in sar_toolbox/providers/asf.py)
 NISAR_DATASET = "NISAR"
 NISAR_DEFAULT_PROCESSING_LEVEL = "GCOV"
-# Product types search and scenes_from_ids accept
+# Product types from_aoi and from_ids accept
 NISAR_PROCESSING_LEVELS = ["GSLC", "GOFF", "GCOV", "GUNW", "SME2"]
 # To consider: L1 RSLC isn't offered here (search's --processing-level choices are all L2/L3). Every acquisition is
 # processed to RSLC, while L2 products may not exist for all of them, and RSLC may be published sooner, so it

@@ -1,6 +1,6 @@
 """
 Search the CDSE catalogue for Sentinel-1 Wave mode (WV) SLC vignettes, one row per vignette: by AOI and dates
-(from_aoi) or by product or vignette name (vignettes_from_ids).
+(from_aoi) or by product or vignette name (from_ids).
 """
 
 import argparse
@@ -63,7 +63,7 @@ PRODUCT_RE = re.compile(
 VIGNETTE_RE = re.compile(
     r"(s1[a-d])-wv[12]-slc-[hv]{2}-\d{8}t\d{6}-\d{8}t\d{6}-(\d{6})-([0-9a-f]{6})-(\d{3})"
 )
-# Clauses (one per product) per catalogue request in vignettes_from_ids, which keeps each request URL a few KB long
+# Clauses (one per product) per catalogue request in from_ids, which keeps each request URL a few KB long
 NAMES_PER_REQUEST = 20
 
 
@@ -165,7 +165,7 @@ def print_summary(df: pl.DataFrame) -> None:
 
 @dataclass(frozen=True, eq=False, repr=False, kw_only=True)
 class SearchResult(BaseSearchResult):
-    """Sentinel-1 WV vignettes found by search (one row each in .scenes), with the search that found them."""
+    """Sentinel-1 WV vignettes found by search or looked up by ID (one row each in .scenes), with how they were found."""
 
     label = "Sentinel-1 WV"
     row_noun = "vignettes"
@@ -244,11 +244,11 @@ def from_aoi(
     )
 
 
-def vignettes_from_ids(
+def from_ids(
     ids: list[str],
     request_info: str = REQUEST_DATE,
     location: str | None = None,
-) -> pl.DataFrame:
+) -> SearchResult:
     """
     WV vignettes by name, from the CDSE catalogue, oldest first: the same columns as from_aoi, footprints
     included. Each id is either:
@@ -258,7 +258,7 @@ def vignettes_from_ids(
     A vignette's footprint is the catalogue's for its place in the product (its image number). The catalogue
     doesn't name its footprints, so this is the right one as long as its footprints and the product's files are
     in the same order. Names that aren't found are listed. Also saved as a CSV in S1WV_GRANULE_CSV_PATH, which
-    s1wv.download can read; location labels its name.
+    s1wv.download can read; location labels its name. Returns a SearchResult with no AOI.
     """
     product_names: list[str] = []
     vignettes: dict[str, re.Match] = {}  # ESA vignette name -> its VIGNETTE_RE match
@@ -326,10 +326,11 @@ def vignettes_from_ids(
 
     location_part = f"_{location}" if location is not None else ""
     S1WV_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
-    df.write_csv(
+    csv_path = (
         S1WV_GRANULE_CSV_PATH
         / f"S1_{S1WV_PRODUCT_TYPE.rstrip('_')}{location_part}_vignettes_from_ids_requestMade{request_info}.csv"
     )
+    df.write_csv(csv_path)
     if missing:
         print(
             f"{len(missing)} of {len(product_names) + len(vignettes)} names weren't found:"
@@ -337,7 +338,7 @@ def vignettes_from_ids(
         for name, why in missing.items():
             print(f"  {name}: {why}")
     print_summary(df)
-    return df
+    return SearchResult._from_ids(df, csv_path=csv_path)
 
 
 def main() -> None:

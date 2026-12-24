@@ -229,7 +229,9 @@ class BaseSearchResult:
 
         if start is not None or end is not None:
             if self.start is None:
-                raise ValueError("this result has no scenes, so there are no dates to narrow")
+                raise ValueError(
+                    "this result has no scenes, so there are no dates to narrow"
+                )
             new_start, new_end = start or self.start, end or self.end
             for value in (new_start, new_end):
                 date.fromisoformat(value)  # raises ValueError if not YYYY-MM-DD

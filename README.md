@@ -131,7 +131,7 @@ Each sensor has its own package, with the same modules:
 | Module | NISAR (`sar_toolbox.nisar`) | ALOS-2 (`sar_toolbox.alos2`) | Sentinel-1 WV (`sar_toolbox.s1wv`) | Sentinel-1 IW/EW GRD (`sar_toolbox.s1grd`) |
 |---|---|---|---|---|
 | `search` | `from_aoi` | `from_aoi` | `from_aoi` | `from_aoi` (`mode="iw"` or `"ew"`) |
-| `search` (by ID) | `scenes_from_ids` | `scenes_from_ids` | `vignettes_from_ids` | `scenes_from_ids` (IW and EW mixed) |
+| `search` (by ID) | `from_ids` | `from_ids` | `from_ids` | `from_ids` (IW and EW mixed) |
 | `download` | `download_scenes` | `download_scenes` | `download_vignettes` | `download_scenes` |
 | `convert` | `convert_scene_to_geotiff` | `convert_scene_to_geotiff` | `convert_vignette_to_geotiff` | `convert_scene_to_geotiff` |
 | `config` | data subfolders, product layouts, limits | data subfolders, calibration, speckle ENL | data subfolders, calibration, speckle ENL | data subfolders, calibration, per-mode product type, pixel size, speckle ENL and remote-read limit |
@@ -165,7 +165,7 @@ Things to know:
   - `result.with_scenes(df)`: for anything else, do it to `result.scenes` with polars and pass the DataFrame back. Its rows must be scenes the result already has; extra columns (e.g. from a join) are kept.
 
   A narrowed result's summary says e.g. `2 of 4 scenes`. Only the search itself is saved as a CSV.
-- **Lookup by ID** functions (`scenes_from_ids`, `vignettes_from_ids`) take a list of scene names instead of an AOI, and return the same table as search (as a DataFrame) and a CSV, for scenes you already know (e.g. from Cerulean). Names that aren't found are listed.
+- **Lookup by ID** functions (`from_ids`) take a list of scene names instead of an AOI, for scenes you already know (e.g. from Cerulean), and save a CSV. They return a `SearchResult` too, with the same table and methods (`filter`, `download`, ...), but no AOI: `.aoi` and `.bbox` are `None`, so convert doesn't crop, and `.start` / `.end` are the dates of the earliest and latest scenes found. Names that aren't found are listed.
 - Every search and lookup table has a **`Footprint WKT`** column: each scene's footprint in lon/lat, from the scene's own catalogue.
 - **Download** with `result.download()`: it downloads the result's scenes (and, for ALOS-2 and Sentinel-1 IW/EW, only its polarizations, if set) to the data folder, skipping files already there, and returns a new result with the files attached:
   - `.scenes` gains a column per polarization holding each scene's file path (`VV File`, `VH File`, … for Sentinel-1 IW/EW; `HH File`, `HV File`, and `MSK File` with `mask=True`, for ALOS-2), or a single `File` column (NISAR, Sentinel-1 WV). A cell is empty where the download failed or the scene doesn't have that polarization, so e.g. `.filter(pl.col("VH File").is_not_null())` keeps only the scenes that downloaded.
@@ -290,11 +290,11 @@ from sar_toolbox.s1grd import search as s1grd
 from sar_toolbox.utils.geometry import footprints
 
 # Scene IDs you already have, per sensor
-s1 = s1grd.scenes_from_ids(["S1C_IW_GRDH_1SDV_20261005T174047_..._COG"])
-palsar = alos2.scenes_from_ids(["ALOS2639383700-260326_WBDR2.2GUD"])
-gcov = nisar.scenes_from_ids(["NISAR_L2_PR_GCOV_033_057_A_175_2005_DHDH_A_..._001"])
+s1 = s1grd.from_ids(["S1C_IW_GRDH_1SDV_20261005T174047_..._COG"])
+palsar = alos2.from_ids(["ALOS2639383700-260326_WBDR2.2GUD"])
+gcov = nisar.from_ids(["NISAR_L2_PR_GCOV_033_057_A_175_2005_DHDH_A_..._001"])
 
-gdf = footprints(s1)  # GeoDataFrame, EPSG:4326
+gdf = footprints(s1.scenes)  # GeoDataFrame, EPSG:4326
 gdf.total_bounds
 ```
 

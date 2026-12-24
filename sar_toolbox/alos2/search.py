@@ -173,9 +173,11 @@ def print_summary(df: pl.DataFrame) -> None:
 
 @dataclass(frozen=True, eq=False, repr=False, kw_only=True)
 class SearchResult(BaseSearchResult):
-    """PALSAR-2 ScanSAR L2.2 scenes found by search, with the search that found them."""
+    """PALSAR-2 ScanSAR L2.2 scenes found by search or looked up by ID, with how they were found."""
 
-    modes: tuple[str, ...] | None  # beam modes searched (None: all)
+    modes: (
+        tuple[str, ...] | None
+    )  # beam modes searched (None: all, and for scenes looked up by ID)
 
     label = "ALOS-2 PALSAR-2 L2.2"
     polarization_choices = ("HH", "HV")
@@ -311,17 +313,17 @@ def from_aoi(
     )
 
 
-def scenes_from_ids(
+def from_ids(
     scene_ids: list[str],
     request_info: str = REQUEST_DATE,
     location: str | None = None,
     workers: int = 16,
-) -> pl.DataFrame:
+) -> SearchResult:
     """
     The PALSAR-2 ScanSAR L2.2 scenes with these IDs (e.g. ALOS2585563700-250327_WBDR2.2GUD; a file name or URL
     containing one also works), from JAXA's public archive, oldest first: the same columns as from_aoi,
     footprints included. IDs the archive doesn't have are listed. Also saved as a CSV in ALOS2_GRANULE_CSV_PATH,
-    which alos2.download can read; location labels its name.
+    which alos2.download can read; location labels its name. Returns a SearchResult with no AOI.
     """
     wanted, not_ids = [], []
     for value in scene_ids:
@@ -353,10 +355,11 @@ def scenes_from_ids(
 
     location_part = f"_{location}" if location is not None else ""
     ALOS2_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
-    df.write_csv(
+    csv_path = (
         ALOS2_GRANULE_CSV_PATH
         / f"ALOS-2_L2.2{location_part}_from_ids_requestMade{request_info}.csv"
     )
+    df.write_csv(csv_path)
     missing = [s for s, footprint in zip(wanted, footprints) if footprint is None]
     if missing:
         print(
@@ -364,7 +367,7 @@ def scenes_from_ids(
             + ", ".join(missing)
         )
     print_summary(df)
-    return df
+    return SearchResult._from_ids(df, csv_path=csv_path, modes=None)
 
 
 def main() -> None:

@@ -1,6 +1,6 @@
 """
 Search the CDSE catalogue for Sentinel-1 GRD scenes, IW GRDH or EW GRDM (--mode iw or --mode ew), one row per
-product: by AOI and dates (from_aoi) or by product name (scenes_from_ids).
+product: by AOI and dates (from_aoi) or by product name (from_ids).
 """
 
 import argparse
@@ -54,7 +54,7 @@ SCHEMA = {
     "Footprint WKT": pl.String,
 }
 
-# Product names looked up per catalogue request in scenes_from_ids, which keeps each request URL a few KB long
+# Product names looked up per catalogue request in from_ids, which keeps each request URL a few KB long
 NAMES_PER_REQUEST = 20
 
 
@@ -148,9 +148,11 @@ def print_summary(df: pl.DataFrame) -> None:
 
 @dataclass(frozen=True, eq=False, repr=False, kw_only=True)
 class SearchResult(BaseSearchResult):
-    """Sentinel-1 IW GRDH or EW GRDM scenes found by search, with the search that found them."""
+    """Sentinel-1 IW GRDH or EW GRDM scenes found by search or looked up by ID, with how they were found."""
 
-    mode: str  # "iw" or "ew"
+    mode: (
+        str | None
+    )  # "iw" or "ew"; None for scenes looked up by ID with both modes mixed
 
     polarization_choices = ("VV", "VH", "HH", "HV")
 
@@ -183,7 +185,7 @@ class SearchResult(BaseSearchResult):
 
     @property
     def label(self) -> str:
-        return mode_settings(self.mode).label
+        return mode_settings(self.mode).label if self.mode else "Sentinel-1 GRD"
 
 
 def from_aoi(
@@ -265,17 +267,18 @@ def from_aoi(
     )
 
 
-def scenes_from_ids(
+def from_ids(
     names: list[str],
     request_info: str = REQUEST_DATE,
     location: str | None = None,
-) -> pl.DataFrame:
+) -> SearchResult:
     """
     The IW GRDH and EW GRDM scenes with these product names (the two modes can be mixed), from the CDSE catalogue,
     oldest first: the same columns as from_aoi, footprints included. A name can be ESA's
     (S1A_IW_GRDH_1SDV_..._ABCD) or CDSE's COG copy (..._ABCD_COG), with or without .SAFE; either way the row is
     the COG copy, which is what s1grd downloads. Names the catalogue doesn't have are listed. Also saved as a CSV
-    in S1_GRD_GRANULE_CSV_PATH, which s1grd.download can read; location labels its name.
+    in S1_GRD_GRANULE_CSV_PATH, which s1grd.download can read; location labels its name. Returns a SearchResult
+    with no AOI (its mode is None if both modes are mixed).
     """
     wanted = list(dict.fromkeys(base_name(name) for name in names))
     if not wanted:
@@ -307,10 +310,11 @@ def scenes_from_ids(
 
     location_part = f"_{location}" if location is not None else ""
     S1_GRD_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
-    df.write_csv(
+    csv_path = (
         S1_GRD_GRANULE_CSV_PATH
         / f"S1_GRD{location_part}_from_ids_requestMade{request_info}.csv"
     )
+    df.write_csv(csv_path)
     found = {base_name(p["Name"]) for p in products}
     missing = [name for name in wanted if name not in found]
     if missing:
@@ -319,7 +323,10 @@ def scenes_from_ids(
             + ", ".join(missing)
         )
     print_summary(df)
-    return df
+    modes = {settings_from_name(n).mode.lower() for n in df["Granule Name"]}
+    return SearchResult._from_ids(
+        df, csv_path=csv_path, mode=modes.pop() if len(modes) == 1 else None
+    )
 
 
 def add_mode_argument(parser: argparse.ArgumentParser) -> None:
