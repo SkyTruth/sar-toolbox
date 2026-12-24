@@ -146,12 +146,14 @@ def main() -> None:
     except RuntimeError as exc:
         parser.exit(1, f"{exc}\n")
 
-    granules = from_aoi(
+    result = from_aoi(
         aoi=args.aoi,
         start=args.start,
         end=args.end,
         location=args.aoi,
-    ).scenes
+    )
+    result.save_csv()  # the viewer notebook finds an AOI's scenes from these
+    granules = result.scenes
     vignettes = granules.unique(
         subset=["Granule Name", "Vignette"], keep="first", maintain_order=True
     )

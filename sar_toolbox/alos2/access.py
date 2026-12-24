@@ -181,13 +181,15 @@ def main() -> None:
         f"{'Reading only the cropped area of each file remotely' if remote else 'Downloading whole files'} ({reason})"
     )
 
-    granules = from_aoi(
+    result = from_aoi(
         aoi=args.aoi,
         start=args.start,
         end=args.end,
         modes=args.mode,
         location=args.aoi,
-    ).scenes
+    )
+    result.save_csv()  # the viewer notebook finds an AOI's scenes from these
+    granules = result.scenes
     scenes = granules.unique(subset="Granule Name", keep="first", maintain_order=True)
     print(
         f"\n{scenes.height} scenes found for {args.aoi} (PALSAR-2 L2.2, {args.start} to {args.end})"

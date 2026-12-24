@@ -199,13 +199,15 @@ def main() -> None:
         f"{'Reading only the needed band(s) remotely' if remote else 'Downloading each whole .h5'} ({reason})"
     )
 
-    granules = from_aoi(
+    result = from_aoi(
         aoi=args.aoi,
         start=args.start,
         end=args.end,
         processing_level=args.product,
         location=args.aoi,
-    ).scenes
+    )
+    result.save_csv()  # the viewer notebook finds an AOI's scenes from these
+    granules = result.scenes
     scenes = granules.unique(
         subset="Granule Name", keep="first", maintain_order=True
     ).select("Granule Name", "URL")

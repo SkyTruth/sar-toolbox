@@ -147,25 +147,27 @@ Other useful pieces:
 The `access` modules hold the all-in-one command-line runs (`nisar-access`, ...). From Python, chain search, download and convert yourself as below.
 
 Things to know:
-- **Search** functions (`from_aoi`) take an AOI and `YYYY-MM-DD` dates (both inclusive), and save what they find as a CSV in the data folder. The AOI can be:
+- **Search** functions (`from_aoi`) take an AOI and `YYYY-MM-DD` dates (both inclusive). They don't write any files (the `*-search` and `*-access` commands save each search as a CSV; from Python, use `result.save_csv()`). The AOI can be:
   - a name from `SEARCH_AOIS`, e.g. `from_aoi("drc-test-area", ...)`
   - a bbox string, `"min_lon,min_lat,max_lon,max_lat"`, or a tuple or list of those four numbers
   - any [shapely](https://shapely.readthedocs.io/) geometry in longitude/latitude (EPSG:4326), e.g. a polygon from a GeoJSON (`gpd.read_file(path).to_crs(4326).union_all()`) or a point
 
-  Scenes are matched against the geometry itself, not just its bounding box. A very detailed geometry (over 200 vertices) is sent to the catalogue as its convex hull or bounding box, to keep the request short. Every search then drops scenes whose footprint misses the geometry itself. `location=` puts a label in the CSV's name; it defaults to the AOI's name when the AOI is given by name. ALOS-2 and Sentinel-1 IW/EW searches also take `polarizations=` (e.g. `"VH"`, or `["VV", "VH"]`): only scenes with every one of them are kept, in both the result and the CSV.
+  Scenes are matched against the geometry itself, not just its bounding box. A very detailed geometry (over 200 vertices) is sent to the catalogue as its convex hull or bounding box, to keep the request short. Every search then drops scenes whose footprint misses the geometry itself. `location=` labels the result (and the name of a CSV saved from it); it defaults to the AOI's name when the AOI is given by name. ALOS-2 and Sentinel-1 IW/EW searches also take `polarizations=` (e.g. `"VH"`, or `["VV", "VH"]`): only scenes with every one of them are kept.
 
   Each search returns a `SearchResult` (defined in its `search` module), which holds:
-  - `.scenes`: the scenes found, as a [polars](https://docs.pola.rs/) DataFrame, one row per scene (per vignette for Sentinel-1 WV). It's the same table as the CSV.
+  - `.scenes`: the scenes found, as a [polars](https://docs.pola.rs/) DataFrame, one row per scene (per vignette for Sentinel-1 WV).
   - `.aoi`: the AOI as a shapely geometry (a rectangle when given as a name or bbox), and `.bbox`: its bounds as a tuple, `(min_lon, min_lat, max_lon, max_lat)`. Convert functions crop to the bbox, so a polygon AOI is cropped to its bounding rectangle.
-  - `.start`, `.end`, `.polarizations` (`None` for all), `.location` and `.csv_path`: the rest of the search that found them, plus each sensor's own settings (`.mode` for `s1grd`, `.modes` for `alos2`, `.processing_level` for `nisar`).
+  - `.start`, `.end`, `.polarizations` (`None` for all) and `.location`: the rest of the search that found them, plus each sensor's own settings (`.mode` for `s1grd`, `.modes` for `alos2`, `.processing_level` for `nisar`).
 
   Printing a result shows a summary, and `len(result)` is the number of rows. The attributes can't be reassigned (e.g. `result.start = ...` raises an error), so the scenes always match the search recorded with them. To narrow a result, use its methods, which each return a new result with every attribute updated together (the original is unchanged):
   - `result.filter(...)`: any polars expressions (e.g. `pl.col("Online")`), plus `polarizations=` (ALOS-2 and Sentinel-1 IW/EW; drops scenes without all of them) and `start=` / `end=` (a narrower date range). Filtering only narrows: asking for dates or polarizations outside the result's own raises an error, so search again for those.
   - `result.head(n)`, `result.tail(n)` and `result.sort(...)` (arguments as in polars)
   - `result.with_scenes(df)`: for anything else, do it to `result.scenes` with polars and pass the DataFrame back. Its rows must be scenes the result already has; extra columns (e.g. from a join) are kept.
 
-  A narrowed result's summary says e.g. `2 of 4 scenes`. Only the search itself is saved as a CSV.
-- **Lookup by ID** functions (`from_ids`) take a list of scene names instead of an AOI, for scenes you already know (e.g. from Cerulean), and save a CSV. They return a `SearchResult` too, with the same table and methods (`filter`, `download`, ...), but no AOI: `.aoi` and `.bbox` are `None`, so convert doesn't crop, and `.start` / `.end` are the dates of the earliest and latest scenes found. Names that aren't found are listed.
+  A narrowed result's summary says e.g. `2 of 4 scenes`.
+
+  `result.save_csv()` writes `.scenes` as they are (narrowed, or with downloaded files' columns) to the sensor's granule folder in the data folder, named as the `*-search` commands name theirs, and returns the path. The `*-download --granule-file` commands and the viewer notebook read these.
+- **Lookup by ID** functions (`from_ids`) take a list of scene names instead of an AOI, for scenes you already know (e.g. from Cerulean). They return a `SearchResult` too, with the same table and methods (`filter`, `download`, ...), but no AOI: `.aoi` and `.bbox` are `None`, so convert doesn't crop, and `.start` / `.end` are the dates of the earliest and latest scenes found. Names that aren't found are listed.
 - Every search and lookup table has a **`Footprint WKT`** column: each scene's footprint in lon/lat, from the scene's own catalogue.
 - **Download** with `result.download()`: it downloads the result's scenes (and, for ALOS-2 and Sentinel-1 IW/EW, only its polarizations, if set) to the data folder, skipping files already there, and returns a new result with the files attached:
   - `.scenes` gains a column per polarization holding each scene's file path (`VV File`, `VH File`, … for Sentinel-1 IW/EW; `HH File`, `HV File`, and `MSK File` with `mask=True`, for ALOS-2), or a single `File` column (NISAR, Sentinel-1 WV). A cell is empty where the download failed or the scene doesn't have that polarization, so e.g. `.filter(pl.col("VH File").is_not_null())` keeps only the scenes that downloaded.
@@ -196,7 +198,7 @@ from sar_toolbox.alos2.search import from_aoi
 
 aoi = "drc-test-area"
 res = from_aoi(aoi, "2024-01-01", "2024-06-30")
-print(res)  # summary: number of scenes, dates, AOI, where the CSV was saved
+print(res)  # summary: number of scenes, dates, AOI
 
 # Dual-pol scenes only (those with HV), oldest to newest
 dual_pol = res.filter(polarizations=["HH", "HV"]).sort("Acquisition Date")

@@ -21,7 +21,7 @@ import shapely
 from shapely.geometry import box
 from shapely.geometry.base import BaseGeometry
 
-from sar_toolbox.utils.variables import SEARCH_AOIS
+from sar_toolbox.utils.variables import REQUEST_DATE, SEARCH_AOIS
 
 # Most vertices sent to a catalogue in one search; more detailed AOIs are sent as their convex hull or bounding
 # box, which can make a request URL too long otherwise
@@ -38,7 +38,7 @@ PolarizationInput = str | list[str] | tuple[str, ...]
 # kw_only=True: subclasses can add fields without defaults after the base's.
 @dataclass(frozen=True, eq=False, repr=False, kw_only=True)
 class BaseSearchResult:
-    # One row per scene (per vignette for S1 WV); the search's own result is the table saved to csv_path
+    # One row per scene (per vignette for S1 WV)
     scenes: pl.DataFrame
     # The area searched, in lon/lat (a box for a bbox or a SEARCH_AOIS name); None for a result built from scene
     # IDs (from_ids), which has no AOI
@@ -48,8 +48,9 @@ class BaseSearchResult:
     # YYYY-MM-DD; filter(end=...) can move it earlier. From IDs: the latest scene's date (None if no scenes)
     end: str | None
     location: str | None  # AOI name or location label, if one was given
-    csv_path: Path  # the search's saved CSV (every scene the search found; filtered results aren't saved)
-    n_found: int  # scenes the search found (the CSV's rows), so a filtered result can say "2 of 4"
+    n_found: (
+        int  # scenes the search or lookup found, so a filtered result can say "2 of 4"
+    )
     polarizations: tuple[str, ...] | None = (
         None  # only these (every scene has all of them); None: all
     )
@@ -61,9 +62,12 @@ class BaseSearchResult:
     polarization_choices: ClassVar[tuple[str, ...] | None] = (
         None  # None: filtering by polarization isn't supported
     )
+    csv_folder: ClassVar[
+        Path
+    ]  # where save_csv writes (the sensor's *_GRANULE_CSV_PATH)
 
     @classmethod
-    def _from_ids(cls, scenes: pl.DataFrame, csv_path: Path, **settings):
+    def _from_ids(cls, scenes: pl.DataFrame, **settings):
         """
         A result of scenes looked up by ID rather than searched for: no AOI, and the dates of its earliest and
         latest scenes as start and end. settings are the sensor's own fields (e.g. mode for s1grd).
@@ -74,7 +78,6 @@ class BaseSearchResult:
             start=None,
             end=None,
             location=None,
-            csv_path=csv_path,
             n_found=scenes.height,
             **settings,
         )
@@ -91,6 +94,29 @@ class BaseSearchResult:
     def acquisition_date(self) -> pl.Expr:
         """Each scene's acquisition date (UTC) as a polars Date expression; subclasses override."""
         raise NotImplementedError
+
+    # ---- Saving: from_aoi and from_ids don't write files; save_csv does, when asked (the commands always do) ----
+
+    @property
+    def location_part(self) -> str:
+        """The location label as it goes in a CSV's name ("_<location>"), or "" without one."""
+        return f"_{self.location}" if self.location else ""
+
+    def csv_name(self, request_info: str) -> str:
+        """The CSV's file name (each sensor names its own); request_info is the time it's saved, in the name."""
+        raise NotImplementedError
+
+    def save_csv(self, request_info: str = REQUEST_DATE) -> Path:
+        """
+        Write .scenes (as they are now: filtered, or with downloaded files' columns) as a CSV in the sensor's
+        granule folder, named for the search (or from_ids) and request_info, and return its path. The download
+        commands (--granule-file) and the viewer notebook read these.
+        """
+        self.csv_folder.mkdir(parents=True, exist_ok=True)
+        path = self.csv_folder / self.csv_name(request_info)
+        self.scenes.write_csv(path)
+        print(f"Saved {path}")
+        return path
 
     # ---- Downloaded files: kept as columns of .scenes, so filtering keeps them lined up with their scenes ----
 
@@ -159,7 +185,6 @@ class BaseSearchResult:
             else f"{len(self)} of {self.n_found}"
         )
         pols = f", {'+'.join(self.polarizations)} only" if self.polarizations else ""
-        saved = "Saved" if len(self) == self.n_found else "Full search saved"
         n_files = len(self.files)
         downloaded = (
             f"  Downloaded: {n_files} file{'' if n_files == 1 else 's'}\n"
@@ -170,8 +195,7 @@ class BaseSearchResult:
             f"{self.label} {kind}: {count} {self.row_noun}{pols}, {dates}\n"
             f"{aoi}"
             f"{downloaded}"
-            f"  {saved}: {self.csv_path}"
-        )
+        ).rstrip("\n")
 
     # ---- Narrowing: each returns a new result, with every attribute updated together ----
 

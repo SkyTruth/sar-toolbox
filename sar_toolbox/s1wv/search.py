@@ -28,10 +28,7 @@ from sar_toolbox.utils.results import (
     query_geometry,
     resolve_aoi,
 )
-from sar_toolbox.utils.variables import (
-    REQUEST_DATE,
-    SEARCH_AOIS,
-)
+from sar_toolbox.utils.variables import SEARCH_AOIS
 
 # One row per vignette: a WV product holds ~10-180 vignettes (~20 x 20 km, ~100 km apart along the orbit),
 # and only those that intersect the AOI are listed. "Vignette Name" is ESA's name for the vignette (its
@@ -170,9 +167,19 @@ class SearchResult(BaseSearchResult):
     label = "Sentinel-1 WV"
     row_noun = "vignettes"
     key_columns = ("Granule Name", "Vignette")
+    csv_folder = S1WV_GRANULE_CSV_PATH
 
     def acquisition_date(self) -> pl.Expr:
         return pl.col("Product Start").dt.date()
+
+    def csv_name(self, request_info: str) -> str:
+        product_type = S1WV_PRODUCT_TYPE.rstrip("_")
+        if self.aoi is None:
+            return f"S1_{product_type}{self.location_part}_vignettes_from_ids_requestMade{request_info}.csv"
+        return (
+            f"S1_{product_type}{self.location_part}_vignettes_{self.start}-{self.end}"
+            f"_requestMade{request_info}.csv"
+        )
 
     def download(
         self, source: str = S1WV_DEFAULT_SOURCE, workers: int | None = None
@@ -194,14 +201,13 @@ def from_aoi(
     aoi: AoiInput,
     start: str,
     end: str,
-    request_info: str = REQUEST_DATE,
     location: str | None = None,
 ) -> SearchResult:
     """
     Sentinel-1 WV vignettes intersecting aoi (a SEARCH_AOIS name, a bbox string or tuple, or a shapely geometry in
     lon/lat) in products starting between start and end (YYYY-MM-DD, inclusive), one row per vignette, oldest
-    first. Also saved as a CSV in S1WV_GRANULE_CSV_PATH; location labels its name (defaults to the AOI's name, if
-    given by name). Returns a SearchResult: the vignettes (.scenes) and the search's settings.
+    first. location labels the result (and the name of a CSV saved with save_csv); it defaults to the AOI's name,
+    if given by name. Returns a SearchResult: the vignettes (.scenes) and the search's settings.
     """
     aoi, name = resolve_aoi(aoi)
     location = location or name
@@ -218,13 +224,6 @@ def from_aoi(
     rows = [row for p in products for row in vignette_rows(p, aoi)]
     df = pl.DataFrame(rows, schema=SCHEMA).sort("Product Start", "Vignette")
 
-    location_part = f"_{location}" if location is not None else ""
-    S1WV_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
-    csv_path = (
-        S1WV_GRANULE_CSV_PATH
-        / f"S1_{S1WV_PRODUCT_TYPE.rstrip('_')}{location_part}_vignettes_{start}-{end}_requestMade{request_info}.csv"
-    )
-    df.write_csv(csv_path)
     if df.is_empty():
         print(
             f"No WV vignettes intersect this AOI in the date range ({len(products)} WV products pass over its "
@@ -239,16 +238,11 @@ def from_aoi(
         start=start,
         end=end,
         location=location,
-        csv_path=csv_path,
         n_found=df.height,
     )
 
 
-def from_ids(
-    ids: list[str],
-    request_info: str = REQUEST_DATE,
-    location: str | None = None,
-) -> SearchResult:
+def from_ids(ids: list[str]) -> SearchResult:
     """
     WV vignettes by name, from the CDSE catalogue, oldest first: the same columns as from_aoi, footprints
     included. Each id is either:
@@ -257,8 +251,7 @@ def from_ids(
       or URL containing one also works): that vignette, with "Vignette Name" filled in
     A vignette's footprint is the catalogue's for its place in the product (its image number). The catalogue
     doesn't name its footprints, so this is the right one as long as its footprints and the product's files are
-    in the same order. Names that aren't found are listed. Also saved as a CSV in S1WV_GRANULE_CSV_PATH, which
-    s1wv.download can read; location labels its name. Returns a SearchResult with no AOI.
+    in the same order. Names that aren't found are listed. Returns a SearchResult with no AOI.
     """
     product_names: list[str] = []
     vignettes: dict[str, re.Match] = {}  # ESA vignette name -> its VIGNETTE_RE match
@@ -324,13 +317,6 @@ def from_ids(
         .sort("Product Start", "Vignette")
     )
 
-    location_part = f"_{location}" if location is not None else ""
-    S1WV_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
-    csv_path = (
-        S1WV_GRANULE_CSV_PATH
-        / f"S1_{S1WV_PRODUCT_TYPE.rstrip('_')}{location_part}_vignettes_from_ids_requestMade{request_info}.csv"
-    )
-    df.write_csv(csv_path)
     if missing:
         print(
             f"{len(missing)} of {len(product_names) + len(vignettes)} names weren't found:"
@@ -338,7 +324,7 @@ def from_ids(
         for name, why in missing.items():
             print(f"  {name}: {why}")
     print_summary(df)
-    return SearchResult._from_ids(df, csv_path=csv_path)
+    return SearchResult._from_ids(df)
 
 
 def main() -> None:
@@ -383,13 +369,13 @@ def main() -> None:
 
     request_date = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
 
-    from_aoi(
+    result = from_aoi(
         aoi=args.aoi or args.bbox,
         start=args.start,
         end=args.end,
-        request_info=request_date,
         location=args.location,
     )
+    result.save_csv(request_date)
 
 
 if __name__ == "__main__":

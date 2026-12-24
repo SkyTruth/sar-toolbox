@@ -34,10 +34,7 @@ from sar_toolbox.utils.results import (
     query_geometry,
     resolve_aoi,
 )
-from sar_toolbox.utils.variables import (
-    REQUEST_DATE,
-    SEARCH_AOIS,
-)
+from sar_toolbox.utils.variables import SEARCH_AOIS
 
 SCHEMA = {
     "Granule Name": pl.String,
@@ -155,9 +152,16 @@ class SearchResult(BaseSearchResult):
     )  # "iw" or "ew"; None for scenes looked up by ID with both modes mixed
 
     polarization_choices = ("VV", "VH", "HH", "HV")
+    csv_folder = S1_GRD_GRANULE_CSV_PATH
 
     def acquisition_date(self) -> pl.Expr:
         return pl.col("Product Start").dt.date()
+
+    def csv_name(self, request_info: str) -> str:
+        if self.aoi is None:
+            return f"S1_GRD{self.location_part}_from_ids_requestMade{request_info}.csv"
+        product_type = mode_settings(self.mode).product_type
+        return f"S1_{product_type}{self.location_part}_granules_{self.start}-{self.end}_requestMade{request_info}.csv"
 
     def download(self, workers: int = CDSE_MAX_DOWNLOADS) -> "SearchResult":
         """
@@ -194,15 +198,14 @@ def from_aoi(
     end: str,
     mode: str,
     polarizations: PolarizationInput | None = None,
-    request_info: str = REQUEST_DATE,
     location: str | None = None,
 ) -> SearchResult:
     """
     Scenes of mode "iw" (IW GRDH) or "ew" (EW GRDM) intersecting aoi (a SEARCH_AOIS name, a bbox string or tuple,
     or a shapely geometry in lon/lat) between start and end (YYYY-MM-DD, inclusive), oldest first, optionally
-    only scenes with every one of polarizations (e.g. "VH" or ["VV", "VH"]). Also saved as a
-    CSV in S1_GRD_GRANULE_CSV_PATH, named for the product type; location labels its name (defaults to the AOI's
-    name, if given by name). Returns a SearchResult: the scenes (.scenes) and the search's settings.
+    only scenes with every one of polarizations (e.g. "VH" or ["VV", "VH"]). location labels the result (and the
+    name of a CSV saved with save_csv); it defaults to the AOI's name, if given by name. Returns a SearchResult:
+    the scenes (.scenes) and the search's settings.
     """
     settings = mode_settings(mode)
     aoi, name = resolve_aoi(aoi)
@@ -244,13 +247,6 @@ def from_aoi(
             f"{df.height} of {n_any} scenes have {'+'.join(polarizations)} (only those are kept)"
         )
 
-    location_part = f"_{location}" if location is not None else ""
-    S1_GRD_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
-    csv_path = (
-        S1_GRD_GRANULE_CSV_PATH
-        / f"S1_{settings.product_type}{location_part}_granules_{start}-{end}_requestMade{request_info}.csv"
-    )
-    df.write_csv(csv_path)
     if df.is_empty():
         print(f"No {settings.label} scenes intersect this AOI in the date range.")
     print_summary(df)
@@ -260,25 +256,19 @@ def from_aoi(
         start=start,
         end=end,
         location=location,
-        csv_path=csv_path,
         n_found=df.height,
         polarizations=polarizations,
         mode=mode,
     )
 
 
-def from_ids(
-    names: list[str],
-    request_info: str = REQUEST_DATE,
-    location: str | None = None,
-) -> SearchResult:
+def from_ids(names: list[str]) -> SearchResult:
     """
     The IW GRDH and EW GRDM scenes with these product names (the two modes can be mixed), from the CDSE catalogue,
     oldest first: the same columns as from_aoi, footprints included. A name can be ESA's
     (S1A_IW_GRDH_1SDV_..._ABCD) or CDSE's COG copy (..._ABCD_COG), with or without .SAFE; either way the row is
-    the COG copy, which is what s1grd downloads. Names the catalogue doesn't have are listed. Also saved as a CSV
-    in S1_GRD_GRANULE_CSV_PATH, which s1grd.download can read; location labels its name. Returns a SearchResult
-    with no AOI (its mode is None if both modes are mixed).
+    the COG copy, which is what s1grd downloads. Names the catalogue doesn't have are listed. Returns a
+    SearchResult with no AOI (its mode is None if both modes are mixed).
     """
     wanted = list(dict.fromkeys(base_name(name) for name in names))
     if not wanted:
@@ -308,13 +298,6 @@ def from_ids(
         "Product Start"
     )
 
-    location_part = f"_{location}" if location is not None else ""
-    S1_GRD_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
-    csv_path = (
-        S1_GRD_GRANULE_CSV_PATH
-        / f"S1_GRD{location_part}_from_ids_requestMade{request_info}.csv"
-    )
-    df.write_csv(csv_path)
     found = {base_name(p["Name"]) for p in products}
     missing = [name for name in wanted if name not in found]
     if missing:
@@ -324,9 +307,7 @@ def from_ids(
         )
     print_summary(df)
     modes = {settings_from_name(n).mode.lower() for n in df["Granule Name"]}
-    return SearchResult._from_ids(
-        df, csv_path=csv_path, mode=modes.pop() if len(modes) == 1 else None
-    )
+    return SearchResult._from_ids(df, mode=modes.pop() if len(modes) == 1 else None)
 
 
 def add_mode_argument(parser: argparse.ArgumentParser) -> None:
@@ -385,15 +366,15 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    from_aoi(
+    result = from_aoi(
         aoi=args.aoi or args.bbox,
         start=args.start,
         end=args.end,
         mode=args.mode,
         polarizations=args.polarization,
-        request_info=datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ"),
         location=args.location,
     )
+    result.save_csv(datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ"))
 
 
 if __name__ == "__main__":

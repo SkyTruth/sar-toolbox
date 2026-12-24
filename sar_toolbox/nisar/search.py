@@ -31,10 +31,7 @@ from sar_toolbox.utils.results import (
     query_geometry,
     resolve_aoi,
 )
-from sar_toolbox.utils.variables import (
-    REQUEST_DATE,
-    SEARCH_AOIS,
-)
+from sar_toolbox.utils.variables import SEARCH_AOIS
 
 # A NISAR granule name, e.g. NISAR_L2_PR_GCOV_033_057_A_175_2005_DHDH_A_20261016T045426_20261016T045500_P05023_N_F_
 # J_001; the 4th field is the product type (GCOV)
@@ -97,10 +94,19 @@ class SearchResult(BaseSearchResult):
     )  # None for granules looked up by ID, which aren't limited to one release
 
     row_noun = "granules"
+    csv_folder = NISAR_GRANULE_CSV_PATH
 
     def acquisition_date(self) -> pl.Expr:
         # ASF's Start Time, e.g. 2026-09-29T00:45:42Z (its Acquisition Date column is empty for NISAR)
         return pl.col("Start Time").str.slice(0, 10).str.to_date("%Y-%m-%d")
+
+    def csv_name(self, request_info: str) -> str:
+        if self.aoi is None:
+            return f"{self.dataset}{self.location_part}_from_ids_requestMade{request_info}.csv"
+        return (
+            f"{self.dataset}_{self.processing_level}{self.location_part}_granules_{self.start}-{self.end}"
+            f"_requestMade{request_info}.csv"
+        )
 
     def download(self, workers: int = NISAR_DOWNLOAD_WORKERS) -> "SearchResult":
         """
@@ -128,15 +134,14 @@ def from_aoi(
     url_base: str = ASF_API_BASE,
     dataset: str = NISAR_DATASET,
     processing_level: str = NISAR_DEFAULT_PROCESSING_LEVEL,
-    request_info: str = REQUEST_DATE,
     data_maturity: str = NISAR_DATA_MATURITY,
     out: str = ASF_OUT,
     location: str | None = None,
 ) -> SearchResult:
     """
     Search ASF for NISAR granules intersecting aoi (a SEARCH_AOIS name, a bbox string or tuple, or a shapely
-    geometry in lon/lat), save the results to NISAR_GRANULE_CSV_PATH and print a summary. location labels the
-    CSV's name (defaults to the AOI's name, if given by name). ASF's CSV has no NISAR footprints, so they come
+    geometry in lon/lat) and print a summary. location labels the result (and the name of a CSV saved with
+    save_csv); it defaults to the AOI's name, if given by name. ASF's CSV has no NISAR footprints, so they come
     from the same search as GeoJSON and are added as "Footprint WKT". Returns a SearchResult: the granules
     (.scenes) and the search's settings.
     """
@@ -171,13 +176,6 @@ def from_aoi(
             )
         )
 
-    location_part = f"_{location}" if location is not None else ""
-    NISAR_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
-    csv_path = (
-        NISAR_GRANULE_CSV_PATH
-        / f"{dataset}_{processing_level}{location_part}_granules_{start}-{end}_requestMade{request_info}.{out}"
-    )
-    df.write_csv(csv_path)
     print_summary(df)
 
     return SearchResult(
@@ -186,7 +184,6 @@ def from_aoi(
         start=start,
         end=end,
         location=location,
-        csv_path=csv_path,
         n_found=df.height,
         dataset=dataset,
         processing_level=processing_level,
@@ -194,18 +191,12 @@ def from_aoi(
     )
 
 
-def from_ids(
-    names: list[str],
-    url_base: str = ASF_API_BASE,
-    request_info: str = REQUEST_DATE,
-    location: str | None = None,
-) -> SearchResult:
+def from_ids(names: list[str], url_base: str = ASF_API_BASE) -> SearchResult:
     """
     The NISAR granules with these names (a file name or URL containing one also works), from ASF, oldest first:
     the same columns as from_aoi, footprints included. Product types are those from_aoi offers
     (NISAR_PROCESSING_LEVELS), of any release (no data maturity filter, since the name already says which).
-    Names ASF doesn't have are listed. Also saved as a CSV in NISAR_GRANULE_CSV_PATH, which nisar.download can
-    read; location labels its name. Returns a SearchResult with no AOI.
+    Names ASF doesn't have are listed. Returns a SearchResult with no AOI.
     """
     wanted, not_names = [], []
     for value in names:
@@ -237,13 +228,6 @@ def from_ids(
         "Start Time"
     )
 
-    location_part = f"_{location}" if location is not None else ""
-    NISAR_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
-    csv_path = (
-        NISAR_GRANULE_CSV_PATH
-        / f"{NISAR_DATASET}{location_part}_from_ids_requestMade{request_info}.csv"
-    )
-    df.write_csv(csv_path)
     missing = [n for n in wanted if n not in set(df["Granule Name"])]
     if missing:
         print(
@@ -255,7 +239,6 @@ def from_ids(
     found_levels = {n.split("_")[3] for n in df["Granule Name"]}
     return SearchResult._from_ids(
         df,
-        csv_path=csv_path,
         dataset=NISAR_DATASET,
         processing_level="+".join(
             p for p in NISAR_PROCESSING_LEVELS if p in found_levels
@@ -333,10 +316,9 @@ def main() -> None:
 
     request_date = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
 
-    from_aoi(
+    result = from_aoi(
         dataset=args.dataset,
         processing_level=args.processing_level,
-        request_info=request_date,
         data_maturity=args.data_maturity,
         aoi=args.aoi or args.bbox,
         start=args.start,
@@ -344,6 +326,7 @@ def main() -> None:
         out=args.out,
         location=args.location,
     )
+    result.save_csv(request_date)
 
 
 if __name__ == "__main__":

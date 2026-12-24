@@ -34,7 +34,6 @@ from sar_toolbox.utils.results import (
     resolve_aoi,
 )
 from sar_toolbox.utils.variables import (
-    REQUEST_DATE,
     SEARCH_AOIS,
 )
 
@@ -181,9 +180,15 @@ class SearchResult(BaseSearchResult):
 
     label = "ALOS-2 PALSAR-2 L2.2"
     polarization_choices = ("HH", "HV")
+    csv_folder = ALOS2_GRANULE_CSV_PATH
 
     def acquisition_date(self) -> pl.Expr:
         return pl.col("Acquisition Date")
+
+    def csv_name(self, request_info: str) -> str:
+        if self.aoi is None:
+            return f"ALOS-2_L2.2{self.location_part}_from_ids_requestMade{request_info}.csv"
+        return f"ALOS-2_L2.2{self.location_part}_granules_{self.start}-{self.end}_requestMade{request_info}.csv"
 
     def download(
         self, mask: bool = False, workers: int = ALOS2_DOWNLOAD_WORKERS
@@ -220,7 +225,6 @@ def from_aoi(
     end: str,
     modes: list[str] | None = None,
     polarizations: PolarizationInput | None = None,
-    request_info: str = REQUEST_DATE,
     location: str | None = None,
     workers: int = 16,
 ) -> SearchResult:
@@ -228,9 +232,8 @@ def from_aoi(
     PALSAR-2 ScanSAR L2.2 scenes in JAXA's public archive intersecting aoi (a SEARCH_AOIS name, a bbox string or
     tuple, or a shapely geometry in lon/lat) between start and end (YYYY-MM-DD, inclusive), oldest first,
     optionally only the given beam modes and only scenes with every one of polarizations ("HH" and/or "HV"; HV
-    means dual-pol scenes). Also saved as a CSV in ALOS2_GRANULE_CSV_PATH; location labels its name
-    (defaults to the AOI's name, if given by name). Returns a SearchResult: the scenes (.scenes) and the search's
-    settings.
+    means dual-pol scenes). location labels the result (and the name of a CSV saved with save_csv); it defaults
+    to the AOI's name, if given by name. Returns a SearchResult: the scenes (.scenes) and the search's settings.
     """
     aoi, name = resolve_aoi(aoi)
     location = location or name
@@ -285,13 +288,6 @@ def from_aoi(
             f"{df.height} of {n_any} scenes have {'+'.join(polarizations)} (only those are kept)"
         )
 
-    location_part = f"_{location}" if location is not None else ""
-    ALOS2_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
-    csv_path = (
-        ALOS2_GRANULE_CSV_PATH
-        / f"ALOS-2_L2.2{location_part}_granules_{start}-{end}_requestMade{request_info}.csv"
-    )
-    df.write_csv(csv_path)
     if df.is_empty():
         print(
             "No PALSAR-2 L2.2 scenes intersect this AOI in the date range. JAXA's free ScanSAR "
@@ -306,24 +302,17 @@ def from_aoi(
         start=start,
         end=end,
         location=location,
-        csv_path=csv_path,
         n_found=df.height,
         polarizations=polarizations,
         modes=tuple(modes) if modes else None,
     )
 
 
-def from_ids(
-    scene_ids: list[str],
-    request_info: str = REQUEST_DATE,
-    location: str | None = None,
-    workers: int = 16,
-) -> SearchResult:
+def from_ids(scene_ids: list[str], workers: int = 16) -> SearchResult:
     """
     The PALSAR-2 ScanSAR L2.2 scenes with these IDs (e.g. ALOS2585563700-250327_WBDR2.2GUD; a file name or URL
     containing one also works), from JAXA's public archive, oldest first: the same columns as from_aoi,
-    footprints included. IDs the archive doesn't have are listed. Also saved as a CSV in ALOS2_GRANULE_CSV_PATH,
-    which alos2.download can read; location labels its name. Returns a SearchResult with no AOI.
+    footprints included. IDs the archive doesn't have are listed. Returns a SearchResult with no AOI.
     """
     wanted, not_ids = [], []
     for value in scene_ids:
@@ -353,13 +342,6 @@ def from_ids(
     ]
     df = pl.DataFrame(rows, schema=SCHEMA).sort("Acquisition Date")
 
-    location_part = f"_{location}" if location is not None else ""
-    ALOS2_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
-    csv_path = (
-        ALOS2_GRANULE_CSV_PATH
-        / f"ALOS-2_L2.2{location_part}_from_ids_requestMade{request_info}.csv"
-    )
-    df.write_csv(csv_path)
     missing = [s for s, footprint in zip(wanted, footprints) if footprint is None]
     if missing:
         print(
@@ -367,7 +349,7 @@ def from_ids(
             + ", ".join(missing)
         )
     print_summary(df)
-    return SearchResult._from_ids(df, csv_path=csv_path, modes=None)
+    return SearchResult._from_ids(df, modes=None)
 
 
 def main() -> None:
@@ -426,15 +408,15 @@ def main() -> None:
 
     request_date = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
 
-    from_aoi(
+    result = from_aoi(
         aoi=args.aoi or args.bbox,
         start=args.start,
         end=args.end,
         modes=args.mode,
         polarizations=args.polarization,
-        request_info=request_date,
         location=args.location,
     )
+    result.save_csv(request_date)
 
 
 if __name__ == "__main__":
