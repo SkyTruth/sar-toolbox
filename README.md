@@ -140,7 +140,7 @@ Sentinel-1 IW GRDH and EW GRDM share one package, `sar_toolbox.s1grd`, with the 
 
 Other useful pieces:
 - `sar_toolbox.utils.variables.SEARCH_AOIS`: the AOIs (test AOIs plus your `aois.py`), each with a `"bbox"` string
-- `sar_toolbox.utils.geometry.footprints`: any search or lookup table as a GeoDataFrame of scene footprints (see [Scene footprints](#scene-footprints-from-a-search-or-a-list-of-scene-ids))
+- `sar_toolbox.utils.geometry.footprints`: any search or lookup table (e.g. one read from a saved CSV) as a GeoDataFrame of scene footprints; a result's `.footprints` uses it (see [Scene footprints](#scene-footprints-from-a-search-or-a-list-of-scene-ids))
 - `sar_toolbox.processing.speckle.speckle_filter`: Lee, Kuan and refined Lee speckle filters on numpy arrays; `estimate_enl` measures an image's equivalent number of looks
 - `sar_toolbox.processing.cfar.detect_geotiff` / `detect_array`: Global Fishing Watch's CFAR vessel and platform detector
 
@@ -156,6 +156,7 @@ Things to know:
 
   Each search returns a `SearchResult` (defined in its `search` module), which holds:
   - `.scenes`: the scenes found, as a [polars](https://docs.pola.rs/) DataFrame, one row per scene (per vignette for Sentinel-1 WV).
+  - `.footprints`: the same scenes as a GeoDataFrame (EPSG:4326) with each scene's footprint as its geometry, for maps and spatial work (e.g. `result.footprints.total_bounds`). It always matches `.scenes`, so a narrowed result's footprints are only its scenes'.
   - `.aoi`: the AOI as a shapely geometry (a rectangle when given as a name or bbox), and `.bbox`: its bounds as a tuple, `(min_lon, min_lat, max_lon, max_lat)`. Convert functions crop to the bbox, so a polygon AOI is cropped to its bounding rectangle.
   - `.start`, `.end`, `.polarizations` (`None` for all) and `.location`: the rest of the search that found them, plus each sensor's own settings (`.mode` for `s1grd`, `.modes` for `alos2`, `.processing_level` for `nisar`).
 
@@ -283,22 +284,23 @@ geotiffs = [
 
 ## Scene footprints: from a search or a list of scene IDs
 
-Each footprint comes from the scene's own catalogue, with no downloads and no login: the CDSE catalogue for Sentinel-1, each scene's STAC item in JAXA's bucket for ALOS-2, and ASF for NISAR (whose CSV has no footprints, so the same search is also made as GeoJSON). `footprints(df)` turns any of the tables into a GeoDataFrame, for mapping or spatial work:
+Each footprint comes from the scene's own catalogue, with no downloads and no login: the CDSE catalogue for Sentinel-1, each scene's STAC item in JAXA's bucket for ALOS-2, and ASF for NISAR (whose CSV has no footprints, so the same search is also made as GeoJSON). Every result's `.footprints` is a GeoDataFrame of them, for mapping or spatial work:
 
 ```python
 from sar_toolbox.alos2 import search as alos2
 from sar_toolbox.nisar import search as nisar
 from sar_toolbox.s1grd import search as s1grd
-from sar_toolbox.utils.geometry import footprints
 
 # Scene IDs you already have, per sensor
 s1 = s1grd.from_ids(["S1C_IW_GRDH_1SDV_20261005T174047_..._COG"])
 palsar = alos2.from_ids(["ALOS2639383700-260326_WBDR2.2GUD"])
 gcov = nisar.from_ids(["NISAR_L2_PR_GCOV_033_057_A_175_2005_DHDH_A_..._001"])
 
-gdf = footprints(s1.scenes)  # GeoDataFrame, EPSG:4326
-gdf.total_bounds
+s1.footprints  # GeoDataFrame, EPSG:4326
+s1.footprints.total_bounds
 ```
+
+For a table on its own (e.g. a saved CSV read back with polars), `sar_toolbox.utils.geometry.footprints(df)` does the same.
 
 What each lookup takes (a file name or URL containing the ID also works, except for Sentinel-1 IW/EW):
 

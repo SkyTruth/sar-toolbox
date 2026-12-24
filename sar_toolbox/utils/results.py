@@ -16,11 +16,13 @@ from datetime import date
 from pathlib import Path
 from typing import ClassVar
 
+import geopandas as gpd
 import polars as pl
 import shapely
 from shapely.geometry import box
 from shapely.geometry.base import BaseGeometry
 
+from sar_toolbox.utils.geometry import footprints
 from sar_toolbox.utils.variables import REQUEST_DATE, SEARCH_AOIS
 
 # Most vertices sent to a catalogue in one search; more detailed AOIs are sent as their convex hull or bounding
@@ -90,6 +92,15 @@ class BaseSearchResult:
     def bbox(self) -> tuple[float, float, float, float] | None:
         """The AOI's bounds, (min_lon, min_lat, max_lon, max_lat): what convert crops to. None without an AOI."""
         return self.aoi.bounds if self.aoi is not None else None
+
+    @property
+    def footprints(self) -> gpd.GeoDataFrame:
+        """
+        The scenes' footprints as a GeoDataFrame in lon/lat (EPSG:4326): one row per scene (per vignette for S1 WV),
+        with .scenes' other columns, so it always matches this result's scenes (after filter, head, ...). The
+        footprints come from each scene's catalogue with the search or lookup; nothing more is fetched.
+        """
+        return footprints(self.scenes)
 
     def acquisition_date(self) -> pl.Expr:
         """Each scene's acquisition date (UTC) as a polars Date expression; subclasses override."""
