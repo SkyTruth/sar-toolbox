@@ -40,9 +40,13 @@ PolarizationInput = str | list[str] | tuple[str, ...]
 class BaseSearchResult:
     # One row per scene (per vignette for S1 WV); the search's own result is the table saved to csv_path
     scenes: pl.DataFrame
-    aoi: BaseGeometry  # the area searched, in lon/lat (a box for a bbox or a SEARCH_AOIS name)
-    start: str  # YYYY-MM-DD; filter(start=...) can move it later
-    end: str  # YYYY-MM-DD; filter(end=...) can move it earlier
+    # The area searched, in lon/lat (a box for a bbox or a SEARCH_AOIS name); None for a result built from scene
+    # IDs (from_ids), which has no AOI
+    aoi: BaseGeometry | None
+    # YYYY-MM-DD; filter(start=...) can move it later. From IDs: the earliest scene's date (None if no scenes)
+    start: str | None
+    # YYYY-MM-DD; filter(end=...) can move it earlier. From IDs: the latest scene's date (None if no scenes)
+    end: str | None
     location: str | None  # AOI name or location label, if one was given
     csv_path: Path  # the search's saved CSV (every scene the search found; filtered results aren't saved)
     n_found: int  # scenes the search found (the CSV's rows), so a filtered result can say "2 of 4"
@@ -58,10 +62,31 @@ class BaseSearchResult:
         None  # None: filtering by polarization isn't supported
     )
 
+    @classmethod
+    def _from_ids(cls, scenes: pl.DataFrame, csv_path: Path, **settings):
+        """
+        A result of scenes looked up by ID rather than searched for: no AOI, and the dates of its earliest and
+        latest scenes as start and end. settings are the sensor's own fields (e.g. mode for s1grd).
+        """
+        result = cls(
+            scenes=scenes,
+            aoi=None,
+            start=None,
+            end=None,
+            location=None,
+            csv_path=csv_path,
+            n_found=scenes.height,
+            **settings,
+        )
+        if not scenes.height:
+            return result
+        days = scenes.select(result.acquisition_date()).to_series()
+        return replace(result, start=days.min().isoformat(), end=days.max().isoformat())
+
     @property
-    def bbox(self) -> tuple[float, float, float, float]:
-        """The AOI's bounds, (min_lon, min_lat, max_lon, max_lat): what convert crops to."""
-        return self.aoi.bounds
+    def bbox(self) -> tuple[float, float, float, float] | None:
+        """The AOI's bounds, (min_lon, min_lat, max_lon, max_lat): what convert crops to. None without an AOI."""
+        return self.aoi.bounds if self.aoi is not None else None
 
     def acquisition_date(self) -> pl.Expr:
         """Each scene's acquisition date (UTC) as a polars Date expression; subclasses override."""
@@ -116,13 +141,18 @@ class BaseSearchResult:
         return self.scenes.height
 
     def __repr__(self) -> str:
-        where = f"{self.location} " if self.location else ""
-        bbox = ", ".join(f"{v:g}" for v in self.bbox)
-        shape = (
-            ""
-            if is_box(self.aoi)
-            else f"{self.aoi.geom_type}, {shapely.get_num_coordinates(self.aoi)} vertices, bounds "
-        )
+        if self.aoi is None:
+            kind, aoi = "lookup", "  From IDs (no AOI)\n"
+        else:
+            where = f"{self.location} " if self.location else ""
+            bbox = ", ".join(f"{v:g}" for v in self.bbox)
+            shape = (
+                ""
+                if is_box(self.aoi)
+                else f"{self.aoi.geom_type}, {shapely.get_num_coordinates(self.aoi)} vertices, bounds "
+            )
+            kind, aoi = "search", f"  AOI: {where}({shape}{bbox})\n"
+        dates = f"{self.start} to {self.end}" if self.start else "no dates"
         count = (
             f"{len(self)}"
             if len(self) == self.n_found
@@ -137,8 +167,8 @@ class BaseSearchResult:
             else ""
         )
         return (
-            f"{self.label} search: {count} {self.row_noun}{pols}, {self.start} to {self.end}\n"
-            f"  AOI: {where}({shape}{bbox})\n"
+            f"{self.label} {kind}: {count} {self.row_noun}{pols}, {dates}\n"
+            f"{aoi}"
             f"{downloaded}"
             f"  {saved}: {self.csv_path}"
         )
@@ -198,6 +228,8 @@ class BaseSearchResult:
             changes["polarizations"] = pols
 
         if start is not None or end is not None:
+            if self.start is None:
+                raise ValueError("this result has no scenes, so there are no dates to narrow")
             new_start, new_end = start or self.start, end or self.end
             for value in (new_start, new_end):
                 date.fromisoformat(value)  # raises ValueError if not YYYY-MM-DD
