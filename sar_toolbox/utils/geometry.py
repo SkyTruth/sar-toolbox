@@ -1,6 +1,7 @@
 import argparse
 import math
 
+import geopandas as gpd
 from rasterio.crs import CRS
 from rasterio.errors import CRSError
 from rasterio.warp import transform_bounds
@@ -62,3 +63,18 @@ def centre_lon_lat(geom) -> tuple[float, float]:
         geom = Polygon([(x + 360 if x < 0 else x, y) for x, y in geom.exterior.coords])
     c = geom.centroid
     return (c.x + 180) % 360 - 180, c.y
+
+
+def footprints(df) -> gpd.GeoDataFrame:
+    """
+    A search or lookup table (any sensor's, with a "Footprint WKT" column) as a GeoDataFrame in lon/lat
+    (EPSG:4326): one row per scene, its other columns kept, its footprint as the geometry. A footprint crossing
+    the antimeridian is two copies, one each side of +-180 deg (see unwrap_antimeridian), so it maps correctly
+    but measures twice its area.
+    """
+    return gpd.GeoDataFrame(
+        # Rows as plain Python values, which needs no pyarrow (unlike DataFrame.to_pandas)
+        df.drop("Footprint WKT").to_dicts(),
+        geometry=gpd.GeoSeries.from_wkt(df["Footprint WKT"].to_list()),
+        crs="EPSG:4326",
+    )
