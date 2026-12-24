@@ -2,6 +2,7 @@ import argparse
 from datetime import UTC, datetime
 
 import polars as pl
+from shapely.geometry import shape
 
 from sar_toolbox.nisar.config import (
     NISAR_DATA_MATURITY,
@@ -14,6 +15,7 @@ from sar_toolbox.providers.asf import (
     ASF_API_BASE,
     ASF_OUT,
 )
+from sar_toolbox.utils.geometry import unwrap_antimeridian
 from sar_toolbox.utils.variables import (
     REQUEST_DATE,
     SEARCH_AOIS,
@@ -32,17 +34,36 @@ def search_scenes(
     out: str = ASF_OUT,
     location: str | None = None,
 ) -> pl.DataFrame:
-    """Search ASF for NISAR granules, save the results to NISAR_GRANULE_CSV_PATH and print a summary."""
-    df = asf.search_granules(
+    """
+    Search ASF for NISAR granules, save the results to NISAR_GRANULE_CSV_PATH and print a summary. ASF's CSV has
+    no NISAR footprints, so they come from the same search as GeoJSON and are added as "Footprint WKT".
+    """
+    search = dict(
         dataset=dataset,
         processing_level=processing_level,
         bbox=bbox,
         start=start,
         end=end,
         data_maturity=data_maturity,
-        out=out,
         url_base=url_base,
     )
+    df = asf.search_granules(**search, out=out)
+    footprints = pl.DataFrame(
+        [
+            {
+                "Granule Name": f["properties"]["sceneName"],
+                "Footprint WKT": unwrap_antimeridian(shape(f["geometry"])).wkt,
+            }
+            for f in asf.search_features(**search)
+            if f.get("geometry")
+        ],
+        schema={"Granule Name": pl.String, "Footprint WKT": pl.String},
+    ).unique("Granule Name")
+    df = df.join(footprints, on="Granule Name", how="left", maintain_order="left")
+    no_footprint = df.filter(pl.col("Footprint WKT").is_null()).height
+    if no_footprint:
+        print(f"{no_footprint} granules have no footprint from ASF")
+
     location_part = f"_{location}" if location is not None else ""
     NISAR_GRANULE_CSV_PATH.mkdir(parents=True, exist_ok=True)
     df.write_csv(
