@@ -4,22 +4,15 @@ Search the CDSE catalogue for Sentinel-1 Wave mode (WV) SLC vignettes, one row p
 """
 
 import argparse
-import io
 import re
-import xml.etree.ElementTree as ET
-import zipfile
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 
 import polars as pl
 import shapely
 from pyreqwest.client import SyncClientBuilder
-from pyreqwest.exceptions import RequestError
 from shapely.geometry import Polygon, box, shape
 
-from sar_toolbox.providers import asf, cdse
-from sar_toolbox.providers.asf import ASF_DEFAULT_DOWNLOADS
-from sar_toolbox.s1wv.annotation import footprint, read_annotation
+from sar_toolbox.providers import cdse
 from sar_toolbox.s1wv.config import (
     S1WV_GRANULE_CSV_PATH,
     S1WV_PRODUCT_TYPE,
@@ -31,10 +24,8 @@ from sar_toolbox.utils.variables import (
 )
 
 # One row per vignette: a WV product holds ~10-180 vignettes (~20 x 20 km, ~100 km apart along the orbit),
-# and only those that intersect the AOI are listed
-# "Vignette" is the vignette's place in the product (in acquisition order), which s1wv.download uses to find its
-# file; "Vignette Name" is ESA's name for it (its measurement file's name, without .tiff), filled in when it was
-# looked up by that name
+# and only those that intersect the AOI are listed. "Vignette Name" is ESA's name for the vignette (its
+# measurement file, without .tiff), filled in when it was looked up by that name.
 SCHEMA = {
     "Granule Name": pl.String,
     "Vignette": pl.Int32,
@@ -56,16 +47,14 @@ PRODUCT_RE = re.compile(
     r"S1[A-D]_WV_SLC__1S[SD][HV]_\d{8}T\d{6}_\d{8}T\d{6}_\d{6}_[0-9A-F]{6}_[0-9A-F]{4}"
 )
 # ESA's name for one vignette (its measurement file), e.g. s1a-wv1-slc-vv-20260615t000227-20260615t000230-059123-
-# 0757ab-003: mission, swath, polarization, start, stop, absolute orbit, datatake ID, image number. The mission,
-# orbit and datatake ID also appear in its product's name, which is how the product is found.
+# 0757ab-003: mission, swath, polarization, start, stop, absolute orbit, datatake ID and image number. The
+# mission, orbit and datatake ID also appear in its product's name, and the image number is the vignette's place
+# in the product (1 = first acquired).
 VIGNETTE_RE = re.compile(
-    r"(s1[a-d])-wv[12]-slc-[hv]{2}-\d{8}t\d{6}-\d{8}t\d{6}-(\d{6})-([0-9a-f]{6})-\d{3}"
+    r"(s1[a-d])-wv[12]-slc-[hv]{2}-\d{8}t\d{6}-\d{8}t\d{6}-(\d{6})-([0-9a-f]{6})-(\d{3})"
 )
-# Clauses (product or vignette names) per catalogue request in vignettes_from_ids, which keeps each request URL a
-# few KB long
+# Clauses (one per product) per catalogue request in vignettes_from_ids, which keeps each request URL a few KB long
 NAMES_PER_REQUEST = 20
-# Failures reading one product's vignettes at ASF, which are reported rather than stopping the lookup
-ASF_READ_ERRORS = (RequestError, RuntimeError, OSError, ET.ParseError, zipfile.BadZipFile)
 
 
 def product_type_filter() -> str:
@@ -88,28 +77,13 @@ def odata_filter(aoi: Polygon, start: date, end: date) -> str:
     )
 
 
-def product_clause(name: str) -> str:
-    """Filter clause for the product with this name."""
-    return f"startswith(Name,'{name}')"
-
-
-def vignette_clause(m: re.Match) -> str:
-    """Filter clause for the product holding a vignette (a VIGNETTE_RE match): same mission, orbit and datatake."""
-    mission, orbit, datatake = m.groups()
-    return (
-        f"(startswith(Name,'{mission.upper()}_WV_')"
-        f" and contains(Name,'_{orbit}_{datatake.upper()}_'))"
-    )
-
-
-def holds_vignette(product: dict, m: re.Match) -> bool:
-    """True if the product is the one holding a vignette (a VIGNETTE_RE match)."""
-    mission, orbit, datatake = m.groups()
-    name = product["Name"]
-    return (
-        name.startswith(f"{mission.upper()}_WV_")
-        and f"_{orbit}_{datatake.upper()}_" in name
-    )
+def product_name_parts(m: re.Match) -> tuple[str, str]:
+    """
+    For a vignette (a VIGNETTE_RE match), what its product's name starts with (mission) and contains (orbit and
+    datatake ID), e.g. ("S1A_WV_", "_059123_0757AB_").
+    """
+    mission, orbit, datatake, _ = m.groups()
+    return f"{mission.upper()}_WV_", f"_{orbit}_{datatake.upper()}_"
 
 
 def dedupe_reprocessed(products: list[dict]) -> list[dict]:
@@ -122,87 +96,39 @@ def dedupe_reprocessed(products: list[dict]) -> list[dict]:
     return list(latest.values())
 
 
-def product_fields(product: dict) -> dict:
-    """The columns every vignette of a catalogue product shares."""
-    attrs = {a["Name"]: a["Value"] for a in product["Attributes"]}
-    return {
-        "Granule Name": product["Name"].removesuffix(".SAFE"),
-        "Product Id": product["Id"],
-        "Platform": f"Sentinel-1{attrs.get('platformSerialIdentifier', '')}",
-        "Product Start": datetime.fromisoformat(product["ContentDate"]["Start"]),
-        "Polarization": attrs.get("polarisationChannels"),
-        "Ascending or Descending?": attrs.get("orbitDirection"),
-        "Relative Orbit": attrs.get("relativeOrbitNumber"),
-        "Online": product["Online"],
-    }
-
-
 def vignette_rows(product: dict, aoi: Polygon | None = None) -> list[dict]:
-    """The product's vignettes that intersect the AOI (every vignette, without one). Footprint parts are in
+    """The product's vignettes that intersect the AOI (all of them, without one). Footprint parts are in
     acquisition order, so a part's index is the vignette number s1wv.download uses to find its measurement file
     (and checks against the annotation)."""
-    shared = product_fields(product)
+    attrs = {a["Name"]: a["Value"] for a in product["Attributes"]}
+    name = product["Name"].removesuffix(".SAFE")
     parts = shapely.get_parts(shape(product["GeoFootprint"]))
     rows = []
     for i, part in enumerate(parts):
-        part_footprint = unwrap_antimeridian(part)
-        if aoi is not None and not part_footprint.intersects(aoi):
+        footprint = unwrap_antimeridian(part)
+        if aoi is not None and not footprint.intersects(aoi):
             continue
         centre_lon, centre_lat = centre_lon_lat(part)
         rows.append(
-            shared
-            | {
+            {
+                "Granule Name": name,
                 "Vignette": i,
                 "Vignette Name": None,
+                "Product Id": product["Id"],
+                "Platform": f"Sentinel-1{attrs.get('platformSerialIdentifier', '')}",
+                "Product Start": datetime.fromisoformat(
+                    product["ContentDate"]["Start"]
+                ),
+                "Polarization": attrs.get("polarisationChannels"),
+                "Ascending or Descending?": attrs.get("orbitDirection"),
+                "Relative Orbit": attrs.get("relativeOrbitNumber"),
+                "Online": product["Online"],
                 "Center Lon": centre_lon,
                 "Center Lat": centre_lat,
-                "Footprint WKT": part_footprint.wkt,
+                "Footprint WKT": footprint.wkt,
             }
         )
     return rows
-
-
-def read_vignettes(
-    client, product: dict, vignette_names: list[str]
-) -> tuple[list[dict], dict[str, str]]:
-    """
-    Rows for these vignettes (ESA names) of one product, each footprint and centre read from the vignette's own
-    annotation XML at ASF, in memory (nothing is saved). Also the vignettes that couldn't be read, with why.
-    """
-    rows, failures = [], {}
-    name = product["Name"].removesuffix(".SAFE")
-    try:
-        safe = asf.RemoteSafe(client, name)
-        # Sorted by start time (the 5th field), as s1wv.download pairs files with vignette numbers
-        files = sorted(
-            (f for f in safe.listdir("measurement") if f.endswith(".tiff")),
-            key=lambda f: f.split("-")[4],
-        )
-    except ASF_READ_ERRORS as exc:
-        return rows, {v: f"couldn't open {name} at ASF ({exc})" for v in vignette_names}
-    stems = [f.removesuffix(".tiff") for f in files]
-
-    shared = product_fields(product)
-    for v in vignette_names:
-        if v not in stems:
-            failures[v] = f"not in {name}"
-            continue
-        try:
-            ann = read_annotation(io.BytesIO(safe.read(["annotation", f"{v}.xml"])))
-        except ASF_READ_ERRORS as exc:
-            failures[v] = f"couldn't read its annotation ({exc})"
-            continue
-        rows.append(
-            shared
-            | {
-                "Vignette": stems.index(v),
-                "Vignette Name": v,
-                "Center Lon": ann["lon"],
-                "Center Lat": ann["lat"],
-                "Footprint WKT": footprint(ann["tie_points"]).wkt,
-            }
-        )
-    return rows, failures
 
 
 def print_summary(df: pl.DataFrame) -> None:
@@ -268,17 +194,16 @@ def vignettes_from_ids(
     ids: list[str],
     request_info: str = REQUEST_DATE,
     location: str | None = None,
-    workers: int = ASF_DEFAULT_DOWNLOADS,
 ) -> pl.DataFrame:
     """
-    WV vignettes by name, oldest first, with the same columns as search_vignettes, footprints included. Each id
-    is either:
-    - a product name (S1A_WV_SLC__1SSV_..._1A2B, with or without .SAFE): all its vignettes, with footprints from
-      the CDSE catalogue
-    - ESA's name for one vignette, its measurement file (s1a-wv1-slc-vv-...-003, with or without .tiff; a path or
-      URL containing one also works): that vignette, with its footprint read from its own annotation XML at ASF
-      (in memory, nothing saved; needs EARTHDATA_TOKEN), up to `workers` products at a time
-    Names that can't be found or read are listed. Also saved as a CSV in S1WV_GRANULE_CSV_PATH, which
+    WV vignettes by name, from the CDSE catalogue, oldest first: the same columns as search_vignettes, footprints
+    included. Each id is either:
+    - a product name (S1A_WV_SLC__1SSV_..._1A2B, with or without .SAFE): all its vignettes
+    - ESA's name for one vignette, its measurement file (s1a-wv1-slc-vv-...-003, with or without .tiff; a path
+      or URL containing one also works): that vignette, with "Vignette Name" filled in
+    A vignette's footprint is the catalogue's for its place in the product (its image number). The catalogue
+    doesn't name its footprints, so this is the right one as long as its footprints and the product's files are
+    in the same order. Names that aren't found are listed. Also saved as a CSV in S1WV_GRANULE_CSV_PATH, which
     s1wv.download can read; location labels its name.
     """
     product_names: list[str] = []
@@ -299,16 +224,13 @@ def vignettes_from_ids(
         )
     if not product_names and not vignettes:
         raise ValueError("give at least one product or vignette name")
-    if vignettes:
-        asf.check_earthdata_token()
 
-    # Find every product in the catalogue: the named ones, and the ones holding the named vignettes
-    clauses = list(
-        dict.fromkeys(
-            [product_clause(n) for n in product_names]
-            + [vignette_clause(m) for m in vignettes.values()]
-        )
-    )
+    # One catalogue clause per product: the named ones, and the ones holding the named vignettes
+    clauses = [f"startswith(Name,'{name}')" for name in product_names]
+    for m in vignettes.values():
+        starts, contains = product_name_parts(m)
+        clauses.append(f"(startswith(Name,'{starts}') and contains(Name,'{contains}'))")
+    clauses = list(dict.fromkeys(clauses))
     products = []
     with SyncClientBuilder().timeout(timedelta(seconds=120)).build() as client:
         for i in range(0, len(clauses), NAMES_PER_REQUEST):
@@ -317,30 +239,27 @@ def vignettes_from_ids(
                 client, product_type_filter() + f" and ({' or '.join(batch)})"
             )
     products = dedupe_reprocessed(products)
+    product_vignettes = {
+        p["Name"].removesuffix(".SAFE"): vignette_rows(p) for p in products
+    }
 
-    missing: dict[str, str] = {}
-    # Named vignettes, grouped by product so each product's zip index is read once
-    by_product: dict[str, tuple[dict, list[str]]] = {}
+    rows, missing = [], {}
     for v, m in vignettes.items():
-        product = next((p for p in products if holds_vignette(p, m)), None)
-        if product is None:
+        starts, contains = product_name_parts(m)
+        name = next(
+            (n for n in product_vignettes if n.startswith(starts) and contains in n),
+            None,
+        )
+        image = int(m.group(4))
+        if name is None:
             missing[v] = "its product isn't in the CDSE catalogue"
+        elif image > len(product_vignettes[name]):
+            missing[v] = f"{name} has only {len(product_vignettes[name])} vignettes"
         else:
-            by_product.setdefault(product["Name"], (product, []))[1].append(v)
-    rows = []
-    if by_product:
-        with asf.asf_client() as client, ThreadPoolExecutor(workers) as pool:
-            for product_rows, failures in pool.map(
-                lambda group: read_vignettes(client, *group), by_product.values()
-            ):
-                rows += product_rows
-                missing |= failures
-
-    # Named products: all their vignettes, from the catalogue
-    by_name = {p["Name"].removesuffix(".SAFE"): p for p in products}
+            rows.append(product_vignettes[name][image - 1] | {"Vignette Name": v})
     for name in product_names:
-        if name in by_name:
-            rows += vignette_rows(by_name[name])
+        if name in product_vignettes:
+            rows += product_vignettes[name]
         else:
             missing[name] = "not in the CDSE catalogue"
 
@@ -358,7 +277,9 @@ def vignettes_from_ids(
         / f"S1_{S1WV_PRODUCT_TYPE.rstrip('_')}{location_part}_vignettes_from_ids_requestMade{request_info}.csv"
     )
     if missing:
-        print(f"{len(missing)} of {len(product_names) + len(vignettes)} names weren't found or couldn't be read:")
+        print(
+            f"{len(missing)} of {len(product_names) + len(vignettes)} names weren't found:"
+        )
         for name, why in missing.items():
             print(f"  {name}: {why}")
     print_summary(df)

@@ -326,8 +326,14 @@ class RemoteSafe:
             if p.startswith(prefix) and "/" not in p.removeprefix(prefix)
         ]
 
-    def _fetch_member(self, path: list[str]) -> zipfile.ZipInfo:
-        """Find one file inside the .SAFE and fetch its bytes in one request, ready for self.zip.open."""
+    def download(self, path: list[str], out_path: Path) -> Path:
+        """
+        Write one file from inside the .SAFE (path like ["annotation", "calibration", "<file>.xml"]) to out_path,
+        skipping it if already on disk. zipfile checks the file's CRC as it's read, so a corrupt transfer fails
+        instead of leaving a bad file.
+        """
+        if out_path.exists():
+            return out_path
         member = self.members.get("/".join(path))
         if member is None:
             raise RuntimeError(f"{'/'.join(path)} is not in {self.name} at ASF")
@@ -342,25 +348,6 @@ class RemoteSafe:
             + info.compress_size
             + 65536,
         )
-        return info
-
-    def read(self, path: list[str]) -> bytes:
-        """
-        One file from inside the .SAFE (path like ["annotation", "<file>.xml"]) in memory, without saving it;
-        for small files such as XMLs. zipfile checks the CRC, as in download().
-        """
-        with self.zip.open(self._fetch_member(path)) as src:
-            return src.read()
-
-    def download(self, path: list[str], out_path: Path) -> Path:
-        """
-        Write one file from inside the .SAFE (path like ["annotation", "calibration", "<file>.xml"]) to out_path,
-        skipping it if already on disk. zipfile checks the file's CRC as it's read, so a corrupt transfer fails
-        instead of leaving a bad file.
-        """
-        if out_path.exists():
-            return out_path
-        info = self._fetch_member(path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         # Per-process temporary name, as in cdse.download_node, so parallel workers never share a .part file
         part = out_path.with_name(f"{out_path.name}.{os.getpid()}.part")
