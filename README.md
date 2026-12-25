@@ -134,6 +134,7 @@ Each sensor has its own package, with the same modules:
 | `search` (by ID) | `from_ids` | `from_ids` | `from_ids` | `from_ids` (IW and EW mixed) |
 | `download` | `download_scenes` | `download_scenes` | `download_vignettes` | `download_scenes` |
 | `convert` | `convert_scene_to_geotiff` | `convert_scene_to_geotiff` | `convert_vignette_to_geotiff` | `convert_scene_to_geotiff` |
+| `pipeline` | `scene_to_geotiffs` | `scene_to_geotiffs` | `vignette_to_geotiff` | `scene_to_geotiffs` |
 | `config` | data subfolders, product layouts, limits | data subfolders, calibration, speckle ENL | data subfolders, calibration, speckle ENL | data subfolders, calibration, per-mode product type, pixel size, speckle ENL and remote-read limit |
 
 Sentinel-1 IW GRDH and EW GRDM share one package, `sar_toolbox.s1grd`, with the same modules and function names as ALOS-2 (`from_aoi`, `download_scenes`, `convert_scene_to_geotiff`).
@@ -144,7 +145,7 @@ Other useful pieces:
 - `sar_toolbox.processing.speckle.speckle_filter`: Lee, Kuan and refined Lee speckle filters on numpy arrays; `estimate_enl` measures an image's equivalent number of looks
 - `sar_toolbox.processing.cfar.detect_geotiff` / `detect_array`: Global Fishing Watch's CFAR vessel and platform detector
 
-The `access` modules hold the all-in-one command-line runs (`nisar-access`, ...). From Python, chain search, download and convert yourself as below.
+The `pipeline` modules get one scene as GeoTIFFs: read just the AOI remotely or download the file, then convert it (with options as a `ConvertOptions`). Both `result.download()` and the `access` modules' all-in-one command-line runs (`nisar-access`, ...) use them, so they behave the same: the commands add searching an AOI, saving its CSV and the command-line options. From Python, `from_aoi()` (or `from_ids()`) then `result.download()` does the same, as below.
 
 Things to know:
 - **Search** functions (`from_aoi`) take an AOI and `YYYY-MM-DD` dates (both inclusive). They don't write any files (the `*-search` and `*-access` commands save each search as a CSV; from Python, use `result.save_csv()`). The AOI can be:
@@ -157,7 +158,7 @@ Things to know:
   Each search returns a `SearchResult` (defined in its `search` module), which holds:
   - `.scenes`: the scenes found, as a [polars](https://docs.pola.rs/) DataFrame, one row per scene (per vignette for Sentinel-1 WV).
   - `.footprints`: the same scenes as a GeoDataFrame (EPSG:4326) with each scene's footprint as its geometry, for maps and spatial work (e.g. `result.footprints.total_bounds`). It always matches `.scenes`, so a narrowed result's footprints are only its scenes'.
-  - `.aoi`: the AOI as a shapely geometry (a rectangle when given as a name or bbox), and `.bbox`: its bounds as a tuple, `(min_lon, min_lat, max_lon, max_lat)`. Convert functions crop to the bbox, so a polygon AOI is cropped to its bounding rectangle.
+  - `.aoi`: the AOI as a shapely geometry (a rectangle when given as a name or bbox), and `.bbox`: its bounds as a tuple, `(min_lon, min_lat, max_lon, max_lat)`. `download(clip=True)` and the convert functions crop to the bbox, so a polygon AOI is cropped to its bounding rectangle.
   - `.start`, `.end`, `.polarizations` (`None` for all) and `.location`: the rest of the search that found them, plus each sensor's own settings (`.mode` for `s1grd`, `.modes` for `alos2`, `.processing_level` for `nisar`).
 
   Printing a result shows a summary, and `len(result)` is the number of rows. The attributes can't be reassigned (e.g. `result.start = ...` raises an error), so the scenes always match the search recorded with them. To narrow a result, use its methods, which each return a new result with every attribute updated together (the original is unchanged):
@@ -168,13 +169,13 @@ Things to know:
   A narrowed result's summary says e.g. `2 of 4 scenes`.
 
   `result.save_csv()` writes `.scenes` as they are (narrowed, or with downloaded files' columns) to the sensor's granule folder in the data folder, named as the `*-search` commands name theirs, and returns the path. The `*-download --granule-file` commands and the viewer notebook read these.
-- **Lookup by ID** functions (`from_ids`) take a list of scene names instead of an AOI, for scenes you already know (e.g. from Cerulean). They return a `SearchResult` too, with the same table and methods (`filter`, `download`, ...), but no AOI: `.aoi` and `.bbox` are `None`, so convert doesn't crop, and `.start` / `.end` are the dates of the earliest and latest scenes found. Names that aren't found are listed.
+- **Lookup by ID** functions (`from_ids`) take a list of scene names instead of an AOI, for scenes you already know (e.g. from Cerulean). They return a `SearchResult` too, with the same table and methods (`filter`, `download`, ...), but no AOI: `.aoi` and `.bbox` are `None`, so `download(clip=True)` needs `bbox=[min_lon, min_lat, max_lon, max_lat]`, and `.start` / `.end` are the dates of the earliest and latest scenes found. Names that aren't found are listed.
 - Every search and lookup table has a **`Footprint WKT`** column: each scene's footprint in lon/lat, from the scene's own catalogue.
 - **Download** with `result.download()`. It converts to GeoTIFFs by default, and adds `GeoTIFF` columns (`VH GeoTIFF`, `HH GeoTIFF`, `HHHH GeoTIFF`, …, or `GeoTIFF` for Sentinel-1 WV; `.geotiffs` lists them). For Sentinel-1 IW/EW, ALOS-2 and NISAR, `clip=True` crops them to the AOI, reading only that part of each file where it's small enough; Sentinel-1 WV vignettes (~20 km) are always converted whole. See each sensor's section below. With `convert=False`, it downloads the result's original files (and, for ALOS-2 and Sentinel-1 IW/EW, only its polarizations, if set) to the data folder, skipping files already there, and returns a new result with the files attached:
   - `.scenes` gains a column per polarization holding each scene's file path (`VV File`, `VH File`, … for Sentinel-1 IW/EW; `HH File`, `HV File`, and `MSK File` with `mask=True`, for ALOS-2), or a single `File` column (NISAR, Sentinel-1 WV). A cell is empty where the download failed or the scene doesn't have that polarization, so e.g. `.filter(pl.col("VH File").is_not_null())` keeps only the scenes that downloaded.
   - `.files` lists every downloaded path, scene by scene, and the summary adds `Downloaded: N files`.
 
-  Because the paths are columns of `.scenes`, filtering a downloaded result keeps them lined up with their scenes (`filter(polarizations="VH")` also drops the other polarizations' columns). Narrow the result first to download less, e.g. `result.filter(pl.col("Online")).head(1).download()`. Sensor options: `mask=True` for ALOS-2's layover/shadow masks, `source="cdse"` for Sentinel-1 WV. For Sentinel-1 WV, each downloaded vignette's `Footprint WKT`, `Center Lon` and `Center Lat` are also replaced with the exact ones from its own annotation (downloaded with it); before download they're the catalogue's.
+  Because the paths (`GeoTIFF` or `File` columns) are columns of `.scenes`, filtering a downloaded result keeps them lined up with their scenes (`filter(polarizations="VH")` also drops the other polarizations' columns). Narrow the result first to download less, e.g. `result.filter(pl.col("Online")).head(1).download()`. Sensor options: `mask=True` for ALOS-2's layover/shadow masks, `source="cdse"` for Sentinel-1 WV (whose downloaded vignettes also get their annotation's exact footprints; see its section).
 
   Downloads run in parallel worker processes under a progress bar, as the `*-access` commands do, with each scene's messages printed above the bar as it finishes. `workers=` sets how many at once; the defaults are the same as the `*-access` commands': 4 for NISAR (in `nisar/config.py`) and ALOS-2 (`alos2/config.py`), 4 for Sentinel-1 IW/EW (CDSE's per-user limit, so also the maximum), and for Sentinel-1 WV 8 from ASF or 4 from CDSE (at most 4). The `download_scenes` / `download_vignettes` functions take the same `workers=`, still take a DataFrame (e.g. `result.scenes`), and return a list of paths.
 - **Convert** functions take a crop `bbox` as a list of floats, `[min_lon, min_lat, max_lon, max_lat]`, and return the path of the GeoTIFF they wrote. An existing output is kept unless you pass `overwrite=True`.
@@ -217,7 +218,7 @@ To get the original files instead, use `downloaded = dual_pol.download(convert=F
 
 ## NISAR: search, then crop or download
 
-Needs `EARTHDATA_TOKEN`. `download()` gets each granule as GeoTIFFs, as `nisar-access` does: one per polarization (`polarizations=`, e.g. `["HHHH", "HVHV"]` for GCOV; each product's default otherwise) of frequency B by default (lower resolution and much smaller than `frequency="A"`), optionally `db=True`, `speckle=`, `crs=`, `out_dir=`. Each `.h5` is several GB, so with `clip=True` a small enough read (see NISAR Data Access for when downloading wins) takes just those bands of the AOI straight from ASF; bigger ones download the whole `.h5` and crop it. A downloaded `.h5` is deleted after converting unless `keep_source=True`, and if a granule's GeoTIFFs already exist it isn't read or downloaded at all (unless `overwrite=True`).
+Needs `EARTHDATA_TOKEN`. `download()` gets each granule as GeoTIFFs, as `nisar-access` does: one per polarization (`polarizations=`, e.g. `["HHHH", "HVHV"]` for GCOV; each product's default otherwise; ones a granule doesn't have, going by the polarization mode in its name, are skipped) of frequency B by default (lower resolution and much smaller than `frequency="A"`), optionally `db=True`, `speckle=`, `crs=`, `out_dir=`. Each `.h5` is several GB, so with `clip=True` a small enough read (see NISAR Data Access for when downloading wins) takes just those bands of the AOI straight from ASF; bigger ones download the whole `.h5` and crop it. A downloaded `.h5` is deleted after converting unless `keep_source=True`, and if a granule's GeoTIFFs already exist it isn't read or downloaded at all (unless `overwrite=True`).
 
 ```python
 import polars as pl
@@ -259,7 +260,7 @@ Either way, each downloaded vignette's `Footprint WKT`, `Center Lon` and `Center
 
 Same login as WV. Each polarization is its own measurement file (~430–590 MB for IW). For EW, search with `mode="ew"`; the other steps get the mode from the product names.
 
-`download()` gets each scene as GeoTIFFs, as `s1-grd-access` does: noise-removed sigma0 by default (or `quantity="gamma0"` or `"dn"`, `db=True`, `speckle=SpeckleFilter("lee", 5)`, `crs="EPSG:4326"`, `out_dir=...`). With `clip=True` they're cropped to the AOI, and a small enough crop (up to 100 Mpx per file for IW, 25 Mpx for EW) is read straight from CDSE, so only that part of each file is downloaded; bigger crops download whole files and crop them. Downloaded measurement files are deleted after converting unless `keep_source=True`; `convert=False` downloads the original files (with their XMLs) instead.
+`download()` gets each scene as GeoTIFFs, as `s1-grd-access` does: noise-removed sigma0 by default (or `quantity="gamma0"` or `"dn"`, `db=True`, `speckle=SpeckleFilter("lee", 5)`, `crs="EPSG:4326"`, `out_dir=...`). With `clip=True` they're cropped to the AOI, and a small enough crop (up to 100 Mpx per file for IW, 25 Mpx for EW) is read straight from CDSE, so only that part of each file is downloaded; bigger crops download whole files and crop them. Downloaded measurement files are deleted after converting unless `keep_source=True`, and GeoTIFFs that already exist are kept (and their downloads skipped) unless `overwrite=True`; `convert=False` downloads the original files (with their XMLs) instead. Scenes CDSE lists as offline are skipped.
 
 ```python
 import polars as pl
