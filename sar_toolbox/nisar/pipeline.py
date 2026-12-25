@@ -14,6 +14,7 @@ from sar_toolbox.nisar.config import (
     NISAR_GCOV_SCENE_SIZE_M,
     NISAR_GEOTIFF_PATH,
     NISAR_H5_PATH,
+    NISAR_PROCESSING_INFO,
     NISAR_REMOTE_MAX_PIXELS,
 )
 from sar_toolbox.nisar.convert import convert_scene_to_geotiff, output_path
@@ -23,6 +24,27 @@ from sar_toolbox.utils.geometry import crop_pixels
 
 # Failures that skip one granule rather than stopping the run
 SCENE_ERRORS = (RequestError, RuntimeError, OSError, KeyError, ValueError, IndexError)
+
+# The polarization mode in a granule's name (e.g. the DHDH or SHSH in ..._2005_DHDH_A_...: frequency A's mode, then
+# frequency B's), as the transmit-receive pairs it has. Modes not listed here aren't checked.
+POLARIZATION_MODES = {
+    "SH": {"HH"},
+    "SV": {"VV"},
+    "DH": {"HH", "HV"},
+    "DV": {"VV", "VH"},
+    "QP": {"HH", "HV", "VH", "VV"},
+}
+
+
+def available_polarizations(granule_name: str, frequency: str) -> set[str] | None:
+    """
+    The transmit-receive pairs (e.g. {"HH", "HV"}) a granule has at frequency, from the polarization mode in its
+    name; None if the name doesn't say (then nothing is skipped).
+    """
+    parts = granule_name.split("_")
+    if len(parts) < 10 or len(parts[9]) != 4:
+        return None
+    return POLARIZATION_MODES.get(parts[9][:2] if frequency == "A" else parts[9][2:])
 
 
 @dataclass(frozen=True)
@@ -90,7 +112,19 @@ def scene_to_geotiffs(
     aoi_name = (aoi_name or "crop") if crop_bbox else None
     tifs: dict[str | None, Path] = {}
     to_convert = []
+    available = available_polarizations(granule_name, options.frequency)
+    default = NISAR_PROCESSING_INFO.get(granule_name.split("_")[3], {}).get(
+        "default_polarization"
+    )
     for pol in options.bands:
+        # A polarization the granule doesn't have (e.g. HVHV of a single-pol SHSH granule) is skipped, not failed
+        name = pol or default
+        if available is not None and name and name[:2] not in available:
+            print(
+                f"    No {name} for this granule (frequency {options.frequency} has "
+                f"{'+'.join(sorted(available))} only)"
+            )
+            continue
         out_path = output_path(
             granule_name,
             options.frequency,
