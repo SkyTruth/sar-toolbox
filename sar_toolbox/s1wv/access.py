@@ -1,11 +1,6 @@
 import argparse
-import io
-from concurrent.futures import ProcessPoolExecutor, as_completed
-from contextlib import redirect_stdout
-from pathlib import Path
 
 import polars as pl
-from tqdm import tqdm
 
 from sar_toolbox.processing.speckle import add_speckle_arguments
 from sar_toolbox.providers.asf import ASF_DEFAULT_DOWNLOADS
@@ -16,64 +11,23 @@ from sar_toolbox.providers.cdse import (
 from sar_toolbox.s1wv.config import (
     S1WV_GEOTIFF_PATH,
 )
-from sar_toolbox.s1wv.convert import (
-    convert_vignette_to_geotiff,
-    output_path,
-)
 from sar_toolbox.s1wv.download import (
-    DOWNLOAD_ERRORS,
     add_source_argument,
     check_credentials,
-    download_client,
-    download_vignette,
-    open_product,
-    resolve_vignette,
     retry_hint,
+)
+from sar_toolbox.s1wv.pipeline import (
+    VIGNETTE_ERRORS,
+    ConvertOptions,
+    vignette_to_geotiff,
 )
 from sar_toolbox.s1wv.search import from_aoi
 from sar_toolbox.utils.geometry import epsg_crs
+from sar_toolbox.utils.parallel import run_parallel
 from sar_toolbox.utils.variables import (
     SEARCH_AOIS,
     SPECKLE_WINDOW,
 )
-
-
-def process_vignette(
-    row: dict,
-    tokens: dict | None,
-    args: argparse.Namespace,
-) -> tuple[Path | None, str | None, str]:
-    """
-    Download (if needed), then convert one vignette. Runs in a worker process, so its printed output is
-    captured and returned with the GeoTIFF written and the error (None if it succeeded).
-    """
-    output = io.StringIO()
-    # CDSE workers reuse the main process's login and only ever refresh it, so CDSE sees one login per run
-    auth = CdseAuth.from_state(tokens) if tokens else None
-    with redirect_stdout(output), download_client(args.source) as client:
-        try:
-            product = open_product(args.source, client, row, auth)
-            # Already converted: skip the ~100 MB download (the SLC is usually deleted after converting)
-            tiff_name = resolve_vignette(product, row)
-            out_path = output_path(tiff_name, args.out_dir, args.speckle, args.crs)
-            if out_path.exists() and not args.overwrite:
-                print(f"    Skipping {out_path.name} (already exists)")
-                return out_path, None, output.getvalue()
-
-            tiff = download_vignette(product, row)  # skips files already on disk
-            tif = convert_vignette_to_geotiff(
-                tiff,
-                remove_slc=not args.keep_slc,
-                out_dir=args.out_dir,
-                overwrite=args.overwrite,
-                dst_crs=args.crs,
-                speckle=args.speckle,
-            )
-
-        # Same failure types the standalone batch loops catch, so one bad vignette doesn't stop the run
-        except (*DOWNLOAD_ERRORS, ValueError) as exc:
-            return None, str(exc), output.getvalue()
-    return tif, None, output.getvalue()
 
 
 def main() -> None:
@@ -180,40 +134,32 @@ def main() -> None:
 
     # CDSE: log in once here (fails fast on bad credentials) and hand the tokens to the workers
     tokens = CdseAuth().state() if args.source == "cdse" else None
+    options = ConvertOptions(
+        source=args.source,
+        speckle=args.speckle,
+        crs=args.crs,
+        out_dir=args.out_dir,
+        overwrite=args.overwrite,
+        keep_source=args.keep_slc,
+    )
 
-    # Vignettes run in parallel worker processes; each prints when it finishes,
-    # above a progress bar of vignettes done (bar.write keeps the bar at the bottom)
-    # TODO: replace this loop with sar_toolbox.utils.parallel.run_parallel, which the downloads already use
-    tifs: list[Path] = []
-    failures: list[tuple[str, str]] = []
-    with (
-        ProcessPoolExecutor(max_workers=args.workers) as pool,
-        tqdm(
-            total=vignettes.height,
-            desc=f"Vignettes ({args.workers} workers)",
-            unit="vignette",
-        ) as bar,
-    ):
-        futures = {
-            pool.submit(
-                process_vignette, row, tokens, args
-            ): f"{row['Granule Name']} vignette {row['Vignette']}"
+    # Vignettes run in parallel worker processes, each printing above a progress bar when it finishes
+    results, failures = run_parallel(
+        vignette_to_geotiff,
+        {
+            (row["Granule Name"], row["Vignette"]): (
+                f"{row['Granule Name']} vignette {row['Vignette']}",
+                (row, tokens, options),
+            )
             for row in vignettes.iter_rows(named=True)
-        }
-        for future in as_completed(futures):
-            label = futures[future]
-            tif, error, output = future.result()
-            bar.write(f"\n[{bar.n + 1}/{vignettes.height}] {label}")
-            if output:
-                bar.write(output.rstrip("\n"))
-            if tif:
-                tifs.append(tif)
-            if error:
-                bar.write(f"  FAILED: {error}")
-                failures.append((label, error))
-            bar.update()
+        },
+        workers=args.workers,
+        errors=VIGNETTE_ERRORS,
+        unit="vignette",
+    )
+    n_tifs = sum(1 for result in results.values() if result)
 
-    print(f"\nDone. {len(tifs)} GeoTIFFs written, {len(failures)} vignettes failed.")
+    print(f"\nDone. {n_tifs} GeoTIFFs written, {len(failures)} vignettes failed.")
     for label, err in failures:
         print(f"  {label}: {err}")
     print(retry_hint(args.source, failures), end="")

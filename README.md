@@ -170,7 +170,7 @@ Things to know:
   `result.save_csv()` writes `.scenes` as they are (narrowed, or with downloaded files' columns) to the sensor's granule folder in the data folder, named as the `*-search` commands name theirs, and returns the path. The `*-download --granule-file` commands and the viewer notebook read these.
 - **Lookup by ID** functions (`from_ids`) take a list of scene names instead of an AOI, for scenes you already know (e.g. from Cerulean). They return a `SearchResult` too, with the same table and methods (`filter`, `download`, ...), but no AOI: `.aoi` and `.bbox` are `None`, so convert doesn't crop, and `.start` / `.end` are the dates of the earliest and latest scenes found. Names that aren't found are listed.
 - Every search and lookup table has a **`Footprint WKT`** column: each scene's footprint in lon/lat, from the scene's own catalogue.
-- **Download** with `result.download()`. For Sentinel-1 IW/EW, ALOS-2 and NISAR it converts to GeoTIFFs by default, optionally clipped to the AOI (`clip=True`), and adds `GeoTIFF` columns (`VH GeoTIFF`, `HH GeoTIFF`, `HHHH GeoTIFF`, …; `.geotiffs` lists them); see [Sentinel-1 IW and EW GRD](#sentinel-1-iw-and-ew-grd-search-download-convert), [ALOS-2](#alos-2-search-then-crop-straight-from-jaxas-bucket) and [NISAR](#nisar-search-then-crop-or-download). For Sentinel-1 WV, and for these with `convert=False`, it downloads the result's original files (and, for ALOS-2 and Sentinel-1 IW/EW, only its polarizations, if set) to the data folder, skipping files already there, and returns a new result with the files attached:
+- **Download** with `result.download()`. It converts to GeoTIFFs by default, and adds `GeoTIFF` columns (`VH GeoTIFF`, `HH GeoTIFF`, `HHHH GeoTIFF`, …, or `GeoTIFF` for Sentinel-1 WV; `.geotiffs` lists them). For Sentinel-1 IW/EW, ALOS-2 and NISAR, `clip=True` crops them to the AOI, reading only that part of each file where it's small enough; Sentinel-1 WV vignettes (~20 km) are always converted whole. See each sensor's section below. With `convert=False`, it downloads the result's original files (and, for ALOS-2 and Sentinel-1 IW/EW, only its polarizations, if set) to the data folder, skipping files already there, and returns a new result with the files attached:
   - `.scenes` gains a column per polarization holding each scene's file path (`VV File`, `VH File`, … for Sentinel-1 IW/EW; `HH File`, `HV File`, and `MSK File` with `mask=True`, for ALOS-2), or a single `File` column (NISAR, Sentinel-1 WV). A cell is empty where the download failed or the scene doesn't have that polarization, so e.g. `.filter(pl.col("VH File").is_not_null())` keeps only the scenes that downloaded.
   - `.files` lists every downloaded path, scene by scene, and the summary adds `Downloaded: N files`.
 
@@ -238,21 +238,22 @@ originals = descending.head(1).download(convert=False)
 
 ## Sentinel-1 WV: search, download, convert
 
-Searching needs no login; downloading needs `EARTHDATA_TOKEN` (from ASF, the default) or `CDSE_USERNAME` and `CDSE_PASSWORD` (with `source="cdse"`). Only each vignette's files are downloaded (~100 MB), not the whole product.
+Searching needs no login; downloading needs `EARTHDATA_TOKEN` (from ASF, the default) or `CDSE_USERNAME` and `CDSE_PASSWORD` (with `source="cdse"`). Only each vignette's files are downloaded (~100 MB), not the whole product. `download()` converts each vignette to a GeoTIFF of GRD-like DN, as `s1wv-access` does (optionally `speckle=`, `crs=`, `out_dir=`), deleting the measurement file afterwards unless `keep_source=True`; GeoTIFFs that already exist are kept, and their downloads skipped, unless `overwrite=True`. Vignettes are ~20 km and their files can't be read in parts, so they're always converted whole: `clip=True` raises an error.
 
 ```python
-from sar_toolbox.s1wv.convert import convert_vignette_to_geotiff
 from sar_toolbox.s1wv.search import from_aoi
 
 aoi = "s1wv-timor-sea-test-area"
 res = from_aoi(aoi, "2025-02-01", "2025-02-28")
 
 # One row per vignette; from ASF, or source="cdse" to use CDSE
-downloaded = res.download()
-geotiffs = [convert_vignette_to_geotiff(f) for f in downloaded.files]
+converted = res.download()  # a "GeoTIFF" column
+converted.geotiffs
+
+originals = res.head(1).download(convert=False)  # the measurement .tiff, as "File"
 ```
 
-With `source="cdse"`, filter out vignettes in products CDSE lists as offline first (`res.filter(pl.col("Online"))`); they can't be downloaded from CDSE until it restores them.
+Either way, each downloaded vignette's `Footprint WKT`, `Center Lon` and `Center Lat` are replaced with the exact ones from its own annotation (kept on disk even when the measurement file is deleted). With `source="cdse"`, vignettes in products CDSE lists as offline are skipped; they can't be downloaded from CDSE until it restores them (ASF isn't affected).
 
 ## Sentinel-1 IW and EW GRD: search, download, convert
 

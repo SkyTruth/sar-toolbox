@@ -15,15 +15,28 @@ from pyreqwest.client import SyncClientBuilder
 from shapely.geometry import shape
 from shapely.geometry.base import BaseGeometry
 
+from sar_toolbox.processing.speckle import SpeckleFilter
 from sar_toolbox.providers import cdse
+from sar_toolbox.providers.cdse import CDSE_MAX_DOWNLOADS, CdseAuth
 from sar_toolbox.s1wv.annotation import footprint, read_annotation
 from sar_toolbox.s1wv.config import (
     S1WV_DEFAULT_SOURCE,
+    S1WV_GEOTIFF_PATH,
     S1WV_GRANULE_CSV_PATH,
     S1WV_PRODUCT_TYPE,
 )
-from sar_toolbox.s1wv.download import download_each_vignette
+from sar_toolbox.s1wv.download import (
+    check_credentials,
+    default_workers,
+    download_each_vignette,
+)
+from sar_toolbox.s1wv.pipeline import (
+    VIGNETTE_ERRORS,
+    ConvertOptions,
+    vignette_to_geotiff,
+)
 from sar_toolbox.utils.geometry import centre_lon_lat, unwrap_antimeridian
+from sar_toolbox.utils.parallel import run_parallel
 from sar_toolbox.utils.results import (
     AoiInput,
     BaseSearchResult,
@@ -184,47 +197,142 @@ class SearchResult(BaseSearchResult):
         )
 
     def download(
-        self, source: str = S1WV_DEFAULT_SOURCE, workers: int | None = None
+        self,
+        convert: bool = True,
+        clip: bool = False,
+        source: str = S1WV_DEFAULT_SOURCE,
+        speckle: SpeckleFilter | None = None,
+        crs: str | None = None,
+        out_dir: Path | str = S1WV_GEOTIFF_PATH,
+        overwrite: bool = False,
+        keep_source: bool = False,
+        workers: int | None = None,
     ) -> "SearchResult":
         """
-        Download each vignette's measurement .tiff and XMLs (~100 MB) to the data folder, from ASF (source="asf",
-        the default; needs EARTHDATA_TOKEN) or CDSE (source="cdse"; needs CDSE_USERNAME and CDSE_PASSWORD, and
-        can't download vignettes whose product is offline, so filter(pl.col("Online")) first). Up to `workers`
-        vignettes download at a time, with a progress bar (default: 8 from ASF, 4 from CDSE, which allows at most
-        4). Returns a new result whose .scenes has a "File" column with each vignette's measurement file (already
-        there or just downloaded; empty if it failed), and .files lists them. Each downloaded vignette's footprint
-        and centre are replaced with the exact ones from its annotation (see with_annotation_footprints).
+        Get the result's vignettes as GeoTIFFs, as s1wv-access does: each vignette's measurement .tiff and XMLs
+        (~100 MB) are downloaded from ASF (source="asf", the default; needs EARTHDATA_TOKEN) or CDSE
+        (source="cdse"; needs CDSE_USERNAME and CDSE_PASSWORD, and skips vignettes whose product is offline), up to
+        `workers` at a time with a progress bar (default: 8 from ASF, 4 from CDSE, which allows at most 4).
+        - convert: True (default) writes each vignette as GRD-like DN (the values Cerulean's model reads), with an
+          optional speckle filter and in crs (default: its UTM zone), to out_dir. False keeps the downloaded
+          measurement .tiff instead.
+        - clip: not supported. Vignettes are ~20 km and their files can't be read in parts, so each is downloaded
+          and converted whole.
+        - keep_source: keep each measurement .tiff after converting (default: delete it; the XMLs are kept).
+        - overwrite: reconvert GeoTIFFs that already exist (default: keep them, and skip their download).
+        Returns a new result whose .scenes has a "GeoTIFF" column (with convert=False, "File") holding each
+        vignette's file (empty if it failed); .geotiffs (or .files) lists them. Either way, each downloaded
+        vignette's footprint and centre are replaced with the exact ones from its annotation (see
+        with_annotation_footprints).
         """
-        paths = download_each_vignette(self.scenes, source=source, workers=workers)
-        files = {key: {"File": path} for key, path in paths.items() if path is not None}
-        return self._with_files(files, ["File"]).with_annotation_footprints()
+        if clip:
+            raise ValueError(
+                "clip isn't supported for Sentinel-1 WV: vignettes are ~20 km and their files can't be read in "
+                "parts, so each one is downloaded and converted whole"
+            )
+        if not convert:
+            paths = download_each_vignette(self.scenes, source=source, workers=workers)
+            files = {
+                key: {"File": path} for key, path in paths.items() if path is not None
+            }
+            return self._with_files(files, ["File"]).with_annotation_footprints()
 
-    def with_annotation_footprints(self) -> "SearchResult":
+        workers = workers or default_workers(source)
+        if workers < 1:
+            raise ValueError("workers must be at least 1")
+        if source == "cdse" and workers > CDSE_MAX_DOWNLOADS:
+            raise ValueError(
+                f"workers can be at most {CDSE_MAX_DOWNLOADS} with source='cdse' (CDSE's per-user download limit)"
+            )
+        check_credentials(source)
+        vignettes = self.scenes.unique(
+            subset=["Granule Name", "Vignette"], keep="first", maintain_order=True
+        )
+        if source == "cdse":
+            offline = vignettes.filter(~pl.col("Online")).height
+            vignettes = vignettes.filter(pl.col("Online"))
+            if offline:
+                print(
+                    f"{offline} vignettes are in products offline at CDSE and skipped"
+                )
+        if vignettes.is_empty():
+            return self._with_geotiffs({}, ["GeoTIFF"])
+
+        tokens = (
+            CdseAuth().state() if source == "cdse" else None
+        )  # one CDSE login, reused by the workers
+        options = ConvertOptions(
+            source=source,
+            speckle=speckle,
+            crs=crs,
+            out_dir=out_dir,
+            overwrite=overwrite,
+            keep_source=keep_source,
+        )
+        results, failures = run_parallel(
+            vignette_to_geotiff,
+            {
+                (row["Granule Name"], row["Vignette"]): (
+                    f"{row['Granule Name']} vignette {row['Vignette']}",
+                    (row, tokens, options),
+                )
+                for row in vignettes.iter_rows(named=True)
+            },
+            workers=workers,
+            errors=VIGNETTE_ERRORS,
+            unit="vignette",
+        )
+        done = {key: result for key, result in results.items() if result}
+        print(
+            f"\nDone. {len(done)} GeoTIFFs written, {len(failures)} vignettes failed."
+        )
+        for label, err in failures:
+            print(f"  {label}: {err}")
+        if source == "asf" and failures:
+            print(
+                f"\n{len(failures)} vignettes failed at ASF after retries. To try CDSE for them, call "
+                'download(source="cdse") again (GeoTIFFs already written are skipped).'
+            )
+        converted = self._with_geotiffs(
+            {key: {"GeoTIFF": tif} for key, (tif, _) in done.items()}, ["GeoTIFF"]
+        )
+        return converted.with_annotation_footprints(
+            {key: annotation for key, (_, annotation) in done.items()}
+        )
+
+    def with_annotation_footprints(
+        self, annotations: dict[tuple[str, int], Path] | None = None
+    ) -> "SearchResult":
         """
-        A new result in which each downloaded vignette (one with a "File") has its "Footprint WKT", "Center Lon"
-        and "Center Lat" from its own annotation XML, downloaded next to it. Vignettes without a file, or whose
-        annotation is missing, keep the catalogue's.
+        A new result in which each downloaded vignette has its "Footprint WKT", "Center Lon" and "Center Lat" from
+        its own annotation XML. annotations maps (Granule Name, Vignette) to the XML (as download() gives it);
+        without it, each vignette with a "File" uses the XML downloaded next to that file. Vignettes without one,
+        or whose annotation is missing, keep the catalogue's.
         """
         # NOTE: this REPLACES the catalogue footprint. Search and from_ids give each vignette the catalogue's
         # footprint for its place in the product, which is right as long as the catalogue's footprints and the
         # product's files are in the same order. A downloaded vignette's annotation locates that exact image, so
         # its corners (and centre) replace the catalogue's here.
+        if annotations is None:
+            annotations = {}
+            for row in self.scenes.iter_rows(named=True):
+                if row.get("File"):
+                    measurement = Path(row["File"])
+                    # Downloads keep the .SAFE layout: <product>/measurement/<file>.tiff, <product>/annotation/<file>.xml
+                    annotations[(row["Granule Name"], row["Vignette"])] = (
+                        measurement.parent.parent
+                        / "annotation"
+                        / f"{measurement.stem}.xml"
+                    )
         rows = []
-        for row in self.scenes.iter_rows(named=True):
-            if not row.get("File"):
-                continue
-            measurement = Path(row["File"])
-            # Downloads keep the .SAFE layout: <product>/measurement/<file>.tiff, <product>/annotation/<file>.xml
-            annotation = (
-                measurement.parent.parent / "annotation" / f"{measurement.stem}.xml"
-            )
-            if not annotation.exists():
+        for (name, vignette), annotation in annotations.items():
+            if not Path(annotation).exists():
                 continue
             ann = read_annotation(annotation)
             rows.append(
                 {
-                    "Granule Name": row["Granule Name"],
-                    "Vignette": row["Vignette"],
+                    "Granule Name": name,
+                    "Vignette": vignette,
                     "Footprint WKT": footprint(ann["tie_points"]).wkt,
                     "Center Lon": ann["lon"],
                     "Center Lat": ann["lat"],
