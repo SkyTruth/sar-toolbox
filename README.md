@@ -170,7 +170,7 @@ Things to know:
   `result.save_csv()` writes `.scenes` as they are (narrowed, or with downloaded files' columns) to the sensor's granule folder in the data folder, named as the `*-search` commands name theirs, and returns the path. The `*-download --granule-file` commands and the viewer notebook read these.
 - **Lookup by ID** functions (`from_ids`) take a list of scene names instead of an AOI, for scenes you already know (e.g. from Cerulean). They return a `SearchResult` too, with the same table and methods (`filter`, `download`, ...), but no AOI: `.aoi` and `.bbox` are `None`, so convert doesn't crop, and `.start` / `.end` are the dates of the earliest and latest scenes found. Names that aren't found are listed.
 - Every search and lookup table has a **`Footprint WKT`** column: each scene's footprint in lon/lat, from the scene's own catalogue.
-- **Download** with `result.download()`. For Sentinel-1 IW/EW and ALOS-2 it converts to GeoTIFFs by default, optionally clipped to the AOI (`clip=True`), and adds `GeoTIFF` columns (`VH GeoTIFF`, `HH GeoTIFF`, …; `.geotiffs` lists them); see [Sentinel-1 IW and EW GRD](#sentinel-1-iw-and-ew-grd-search-download-convert) and [ALOS-2](#alos-2-search-then-crop-straight-from-jaxas-bucket). For the other sensors, and for these with `convert=False`, it downloads the result's original files (and, for ALOS-2 and Sentinel-1 IW/EW, only its polarizations, if set) to the data folder, skipping files already there, and returns a new result with the files attached:
+- **Download** with `result.download()`. For Sentinel-1 IW/EW, ALOS-2 and NISAR it converts to GeoTIFFs by default, optionally clipped to the AOI (`clip=True`), and adds `GeoTIFF` columns (`VH GeoTIFF`, `HH GeoTIFF`, `HHHH GeoTIFF`, …; `.geotiffs` lists them); see [Sentinel-1 IW and EW GRD](#sentinel-1-iw-and-ew-grd-search-download-convert), [ALOS-2](#alos-2-search-then-crop-straight-from-jaxas-bucket) and [NISAR](#nisar-search-then-crop-or-download). For Sentinel-1 WV, and for these with `convert=False`, it downloads the result's original files (and, for ALOS-2 and Sentinel-1 IW/EW, only its polarizations, if set) to the data folder, skipping files already there, and returns a new result with the files attached:
   - `.scenes` gains a column per polarization holding each scene's file path (`VV File`, `VH File`, … for Sentinel-1 IW/EW; `HH File`, `HV File`, and `MSK File` with `mask=True`, for ALOS-2), or a single `File` column (NISAR, Sentinel-1 WV). A cell is empty where the download failed or the scene doesn't have that polarization, so e.g. `.filter(pl.col("VH File").is_not_null())` keeps only the scenes that downloaded.
   - `.files` lists every downloaded path, scene by scene, and the summary adds `Downloaded: N files`.
 
@@ -217,26 +217,23 @@ To get the original files instead, use `downloaded = dual_pol.download(convert=F
 
 ## NISAR: search, then crop or download
 
-Needs `EARTHDATA_TOKEN`. As with ALOS-2, a URL plus a crop reads only the AOI over HTTP. Each `.h5` is several GB, so this is much faster for small AOIs (see NISAR Data Access for when downloading wins).
+Needs `EARTHDATA_TOKEN`. `download()` gets each granule as GeoTIFFs, as `nisar-access` does: one per polarization (`polarizations=`, e.g. `["HHHH", "HVHV"]` for GCOV; each product's default otherwise) of frequency B by default (lower resolution and much smaller than `frequency="A"`), optionally `db=True`, `speckle=`, `crs=`, `out_dir=`. Each `.h5` is several GB, so with `clip=True` a small enough read (see NISAR Data Access for when downloading wins) takes just those bands of the AOI straight from ASF; bigger ones download the whole `.h5` and crop it. A downloaded `.h5` is deleted after converting unless `keep_source=True`, and if a granule's GeoTIFFs already exist it isn't read or downloaded at all (unless `overwrite=True`).
 
 ```python
 import polars as pl
 
-from sar_toolbox.nisar.convert import convert_scene_to_geotiff
 from sar_toolbox.nisar.search import from_aoi
 
 aoi = "wva-test-area"
 res = from_aoi(aoi, "2025-11-01", "2026-11-30", processing_level="GCOV")
 descending = res.filter(pl.col("Orbit Direction") == "DESCENDING")
 
-# Read just the AOI from each scene (frequency B is lower resolution and much smaller than A)
-crop = list(res.bbox)
-for url in descending.scenes["URL"]:
-    convert_scene_to_geotiff(url, frequency="B", bbox=crop, aoi_name=aoi, db=True)
+# Just the AOI of each granule, HH and HV backscatter in dB: "HHHH GeoTIFF" and "HVHV GeoTIFF"
+clipped = descending.download(clip=True, polarizations=["HHHH", "HVHV"], db=True)
+clipped.geotiffs
 
-# Or download whole .h5 files, then convert each one
-downloaded = descending.head(1).download()
-convert_scene_to_geotiff(downloaded.files[0], frequency="B")
+# Or the whole .h5 files, as "File"
+originals = descending.head(1).download(convert=False)
 ```
 
 ## Sentinel-1 WV: search, download, convert

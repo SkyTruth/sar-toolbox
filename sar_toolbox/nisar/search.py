@@ -2,6 +2,7 @@ import argparse
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
 import polars as pl
 from shapely import wkt
@@ -13,17 +14,27 @@ from sar_toolbox.nisar.config import (
     NISAR_DATASET,
     NISAR_DEFAULT_PROCESSING_LEVEL,
     NISAR_DOWNLOAD_WORKERS,
+    NISAR_GEOTIFF_PATH,
     NISAR_GRANULE_CSV_PATH,
     NISAR_H5_PATH,
+    NISAR_PROCESSING_INFO,
     NISAR_PROCESSING_LEVELS,
 )
 from sar_toolbox.nisar.download import download_scenes
+from sar_toolbox.nisar.pipeline import (
+    SCENE_ERRORS,
+    ConvertOptions,
+    read_remotely,
+    scene_to_geotiffs,
+)
+from sar_toolbox.processing.speckle import SpeckleFilter
 from sar_toolbox.providers import asf
 from sar_toolbox.providers.asf import (
     ASF_API_BASE,
     ASF_OUT,
 )
 from sar_toolbox.utils.geometry import unwrap_antimeridian
+from sar_toolbox.utils.parallel import run_parallel
 from sar_toolbox.utils.results import (
     AoiInput,
     BaseSearchResult,
@@ -108,12 +119,109 @@ class SearchResult(BaseSearchResult):
             f"_requestMade{request_info}.csv"
         )
 
-    def download(self, workers: int = NISAR_DOWNLOAD_WORKERS) -> "SearchResult":
+    def download(
+        self,
+        convert: bool = True,
+        clip: bool = False,
+        bbox: list[float] | None = None,
+        frequency: str = "B",
+        polarizations: list[str] | None = None,
+        db: bool = False,
+        speckle: SpeckleFilter | None = None,
+        crs: str | None = None,
+        out_dir: Path | str = NISAR_GEOTIFF_PATH,
+        overwrite: bool = False,
+        keep_source: bool = False,
+        workers: int = NISAR_DOWNLOAD_WORKERS,
+    ) -> "SearchResult":
         """
-        Download every granule's whole .h5 (several GB each) to the data folder, up to `workers` at a time with a
-        progress bar; needs EARTHDATA_TOKEN. Returns a new result whose .scenes has a "File" column with each
-        granule's .h5 (already there or just downloaded; empty if it failed), and .files lists them.
+        Get the result's granules as GeoTIFFs, as nisar-access does, up to `workers` at a time with a progress
+        bar; needs EARTHDATA_TOKEN.
+        - convert: True (default) writes one GeoTIFF per polarization of frequency ("B", the default: lower
+          resolution, much smaller; or "A"), optionally in dB, with a speckle filter (both GSLC/GCOV only) and in
+          crs (default: the granule's own), to out_dir. False downloads each granule's whole .h5 (several GB)
+          instead.
+        - polarizations: e.g. ["HHHH", "HVHV"] (GCOV) or ["HH", "HV"] (GSLC); None: each product's default.
+        - clip: crop the GeoTIFFs to the AOI (or to bbox, [min_lon, min_lat, max_lon, max_lat], which a result
+          from from_ids needs). A small enough read (see pipeline.read_remotely) comes straight from the .h5 at
+          ASF, so only those bands of that area are downloaded; otherwise the whole .h5 is downloaded and cropped.
+        - keep_source: keep a downloaded .h5 after converting (default: delete it).
+        - overwrite: reconvert GeoTIFFs that already exist (default: keep them, and skip the .h5 if none is needed).
+        Returns a new result whose .scenes has one column per polarization (e.g. "HHHH GeoTIFF"; with
+        convert=False, "File") holding each granule's file (empty if it failed); .geotiffs (or .files) lists them.
         """
+        if not convert:
+            if clip:
+                raise ValueError(
+                    "clip=True needs convert=True: clipping reads just the AOI and converts it to a GeoTIFF; "
+                    "original files are only downloaded whole"
+                )
+            return self._download_originals(workers)
+        if workers < 1:
+            raise ValueError("workers must be at least 1")
+        asf.check_earthdata_token()
+        crop_bbox = self.clip_bbox(clip, bbox)
+        options = ConvertOptions(
+            frequency=frequency.upper(),
+            polarizations=tuple(p.upper() for p in polarizations)
+            if polarizations
+            else None,
+            db=db,
+            speckle=speckle,
+            crs=crs,
+            out_dir=out_dir,
+            overwrite=overwrite,
+            keep_source=keep_source,
+        )
+        scenes = self.scenes.unique(
+            subset="Granule Name", keep="first", maintain_order=True
+        )
+
+        def band_name(product: str, pol: str | None) -> str:
+            # None stands for the product's default polarization
+            return pol or NISAR_PROCESSING_INFO[product]["default_polarization"]
+
+        tasks, reasons, columns = {}, {}, []
+        for name, url in scenes.select("Granule Name", "URL").iter_rows():
+            product = name.split("_")[3]
+            remote, reason = read_remotely(
+                product, options.frequency, len(options.bands), crop_bbox
+            )
+            reasons[product] = (remote, reason)
+            tasks[name] = (name, (name, url, remote, crop_bbox, self.location, options))
+            for pol in options.bands:
+                column = f"{band_name(product, pol)} GeoTIFF"
+                if column not in columns:
+                    columns.append(column)
+        if not tasks:
+            return self._with_geotiffs({}, columns)
+        for product, (remote, reason) in reasons.items():
+            how = (
+                "reading only the needed band(s) remotely"
+                if remote
+                else "downloading each whole .h5"
+            )
+            print(f"{self.dataset} {product}: {how} ({reason})")
+
+        results, failures = run_parallel(
+            scene_to_geotiffs, tasks, workers=workers, errors=SCENE_ERRORS
+        )
+        tifs = {
+            (name,): {
+                f"{band_name(name.split('_')[3], pol)} GeoTIFF": path
+                for pol, path in res.items()
+            }
+            for name, res in results.items()
+            if res
+        }
+        n_tifs = sum(len(t) for t in tifs.values())
+        print(f"\nDone. {n_tifs} GeoTIFFs written, {len(failures)} granules failed.")
+        for name, err in failures:
+            print(f"  {name}: {err}")
+        return self._with_geotiffs(tifs, columns)
+
+    def _download_originals(self, workers: int) -> "SearchResult":
+        """download(convert=False): each granule's whole .h5, as a "File" column."""
         downloaded = set(download_scenes(self.scenes, workers=workers))
         files = {}
         for name in self.scenes["Granule Name"]:

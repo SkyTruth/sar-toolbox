@@ -226,6 +226,10 @@ class BaseSearchResult:
         its own conversion options): clip=True crops them to the AOI (or bbox=), reading only that part of each
         file where the sensor allows; convert=False downloads the original files instead.
         """
+        # TODO: the sensors' download(convert=True) methods share their structure (a task per scene, remote or
+        # whole-file reads, run_parallel, GeoTIFF columns, the summary printed at the end), and their
+        # <sensor>/pipeline.py modules share their shape (ConvertOptions, read_remotely, scene_to_geotiffs); move
+        # the shared part here, leaving each sensor its own pipeline and options.
         raise NotImplementedError
 
     def __len__(self) -> int:

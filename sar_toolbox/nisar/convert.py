@@ -79,6 +79,40 @@ def show(name, obj):
         print(f"{name}/")
 
 
+def output_path(
+    granule_name: str,
+    frequency: str = "A",
+    polarization: str | None = None,
+    db: bool = False,
+    dst_crs: str | None = None,
+    aoi_name: str | None = None,
+    speckle: SpeckleFilter | None = None,
+    out_dir: Path | str = NISAR_GEOTIFF_PATH,
+) -> Path:
+    """
+    GeoTIFF path for one band of a granule, named after the granule so different scenes never overwrite each other,
+    with its frequency, polarization (the product's default if None) and a tag for each option, e.g.
+    <granule>_freqB_HHHH.tif or <granule>_freqB_HHHH_lee5_dB_<aoi>.tif. aoi_name is only given for a crop.
+    """
+    processing_level = granule_name.split("_")[3]
+    if processing_level not in NISAR_PROCESSING_INFO:
+        raise ValueError(f"No information defined for {processing_level}")
+    data_specs = NISAR_PROCESSING_INFO[processing_level]
+    suffix = data_specs["suffix"].format(
+        frequency=frequency,
+        polarization=polarization or data_specs["default_polarization"],
+    )
+    if speckle:
+        suffix += f"_{speckle.tag}"
+    if db:
+        suffix += "_dB"
+    if dst_crs:
+        suffix += f"_epsg{CRS.from_user_input(dst_crs).to_epsg()}"
+    if aoi_name:
+        suffix += f"_{aoi_name}"
+    return Path(out_dir) / f"{granule_name}_{suffix}.tif"
+
+
 def convert_scene_to_geotiff(
     h5_path: Path | str,
     frequency: str = "A",
@@ -126,20 +160,17 @@ def convert_scene_to_geotiff(
         "polarization": polarization or data_specs["default_polarization"],
     }
 
-    # Define outfile name, same as infile name but just as .tiffName the output after the scene so different scenes never overwrite each other
-    suffix = data_specs["suffix"].format(**names)
-    if speckle:
-        suffix += f"_{speckle.tag}"
-    if db:
-        suffix += "_dB"
-    if dst_crs:
-        suffix += f"_epsg{CRS.from_user_input(dst_crs).to_epsg()}"
-    if bbox:
-        suffix += f"_{aoi_name}"
-
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f"{granule_name}_{suffix}.tif"
+    out_path = output_path(
+        granule_name,
+        frequency,
+        polarization,
+        db,
+        dst_crs,
+        aoi_name if bbox else None,
+        speckle,
+        out_dir,
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
 
     if out_path.exists() and not overwrite:
         print(f"    Skipping {out_path.name} (already exists)")
