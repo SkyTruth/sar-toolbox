@@ -41,7 +41,9 @@ class ConvertOptions:
     keep_source: bool = False  # keep downloaded measurement .tiffs after converting (the XMLs are always kept)
 
 
-def read_remotely(settings: GrdSettings, crop_bbox: list[float] | None) -> tuple[bool, str]:
+def read_remotely(
+    settings: GrdSettings, crop_bbox: list[float] | None
+) -> tuple[bool, str]:
     """
     Whether to read just the crop of each measurement file over HTTP (True) or download whole files, and why.
     Remote reads win for small crops; above the mode's remote_max_pixels, downloading is faster.
@@ -50,7 +52,10 @@ def read_remotely(settings: GrdSettings, crop_bbox: list[float] | None) -> tuple
         return False, "full scene"
     n_pixels = crop_pixels(crop_bbox, settings.pixel_size_m)
     limit = settings.remote_max_pixels
-    return n_pixels <= limit, f"crop is ~{n_pixels / 1e6:.1f} Mpx per file, limit {limit / 1e6:g} Mpx"
+    return (
+        n_pixels <= limit,
+        f"crop is ~{n_pixels / 1e6:.1f} Mpx per file, limit {limit / 1e6:g} Mpx",
+    )
 
 
 def scene_to_geotiffs(
@@ -73,7 +78,9 @@ def scene_to_geotiffs(
     with cdse_client() as client:
         cdse.check_online(client, name, row["Product Id"])
         used_local: list[Path] = []
-        files = pick_polarizations(measurement_files(client, row), options.polarizations)
+        files = pick_polarizations(
+            measurement_files(client, row), options.polarizations
+        )
         for pol, file in files.items():
             out_path = output_path(
                 name,

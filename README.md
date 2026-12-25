@@ -170,7 +170,7 @@ Things to know:
   `result.save_csv()` writes `.scenes` as they are (narrowed, or with downloaded files' columns) to the sensor's granule folder in the data folder, named as the `*-search` commands name theirs, and returns the path. The `*-download --granule-file` commands and the viewer notebook read these.
 - **Lookup by ID** functions (`from_ids`) take a list of scene names instead of an AOI, for scenes you already know (e.g. from Cerulean). They return a `SearchResult` too, with the same table and methods (`filter`, `download`, ...), but no AOI: `.aoi` and `.bbox` are `None`, so convert doesn't crop, and `.start` / `.end` are the dates of the earliest and latest scenes found. Names that aren't found are listed.
 - Every search and lookup table has a **`Footprint WKT`** column: each scene's footprint in lon/lat, from the scene's own catalogue.
-- **Download** with `result.download()`. For Sentinel-1 IW/EW it converts to GeoTIFFs by default, optionally clipped to the AOI (`clip=True`), and adds `GeoTIFF` columns (`VH GeoTIFF`, …; `.geotiffs` lists them); see [Sentinel-1 IW and EW GRD](#sentinel-1-iw-and-ew-grd-search-download-convert). For the other sensors, and for Sentinel-1 IW/EW with `convert=False`, it downloads the result's original files (and, for ALOS-2 and Sentinel-1 IW/EW, only its polarizations, if set) to the data folder, skipping files already there, and returns a new result with the files attached:
+- **Download** with `result.download()`. For Sentinel-1 IW/EW and ALOS-2 it converts to GeoTIFFs by default, optionally clipped to the AOI (`clip=True`), and adds `GeoTIFF` columns (`VH GeoTIFF`, `HH GeoTIFF`, …; `.geotiffs` lists them); see [Sentinel-1 IW and EW GRD](#sentinel-1-iw-and-ew-grd-search-download-convert) and [ALOS-2](#alos-2-search-then-crop-straight-from-jaxas-bucket). For the other sensors, and for these with `convert=False`, it downloads the result's original files (and, for ALOS-2 and Sentinel-1 IW/EW, only its polarizations, if set) to the data folder, skipping files already there, and returns a new result with the files attached:
   - `.scenes` gains a column per polarization holding each scene's file path (`VV File`, `VH File`, … for Sentinel-1 IW/EW; `HH File`, `HV File`, and `MSK File` with `mask=True`, for ALOS-2), or a single `File` column (NISAR, Sentinel-1 WV). A cell is empty where the download failed or the scene doesn't have that polarization, so e.g. `.filter(pl.col("VH File").is_not_null())` keeps only the scenes that downloaded.
   - `.files` lists every downloaded path, scene by scene, and the summary adds `Downloaded: N files`.
 
@@ -189,12 +189,13 @@ Things to know:
 
 ## ALOS-2: search, then crop straight from JAXA's bucket
 
-No login needed. Passing a scene's URL (from the search results) with a crop reads only the tiles covering the AOI, instead of downloading ~400 MB per polarization.
+No login needed. `download()` gets each scene as calibrated gamma0 GeoTIFFs, as `alos2-access` does (optionally `db=True`, `mask=True` to set layover/shadow pixels to NaN, `speckle=`, `crs=`, `out_dir=`). With `clip=True` they're cropped to the AOI, and a small enough crop (up to 50 Mpx per file) reads only the tiles covering the AOI straight from JAXA's bucket, instead of downloading ~400 MB per polarization; bigger crops download whole files and crop them. Downloaded files are deleted after converting unless `keep_source=True`, and GeoTIFFs that already exist are kept (and their downloads skipped) unless `overwrite=True`.
 
 ```python
+from pathlib import Path
+
 import polars as pl
 
-from sar_toolbox.alos2.convert import convert_scene_to_geotiff
 from sar_toolbox.alos2.search import from_aoi
 
 aoi = "drc-test-area"
@@ -205,14 +206,14 @@ print(res)  # summary: number of scenes, dates, AOI
 dual_pol = res.filter(polarizations=["HH", "HV"]).sort("Acquisition Date")
 print(dual_pol.scenes.select("Granule Name", "Acquisition Date", "Beam Mode"))
 
-crop = list(res.bbox)
-latest = dual_pol.scenes.row(-1, named=True)
-hh = convert_scene_to_geotiff(latest["URL"], bbox=crop, aoi_name=aoi)  # linear gamma0
+latest = dual_pol.tail(1)
+clipped = latest.download(clip=True)  # linear gamma0, just the AOI: "HH GeoTIFF" and "HV GeoTIFF"
+hh = Path(clipped.scenes["HH GeoTIFF"][0])
 # gamma0 in dB
-hv = convert_scene_to_geotiff(latest["HV URL"], bbox=crop, aoi_name=aoi, db=True)
+hv = Path(latest.download(clip=True, db=True).scenes["HV GeoTIFF"][0])
 ```
 
-To download whole scenes instead, use `downloaded = dual_pol.download()` (add `mask=True` for the layover/shadow masks). Each scene's files are then in `downloaded.scenes` (`HH File`, `HV File`), and `downloaded.files` lists them all; pass each path to `convert_scene_to_geotiff`.
+To get the original files instead, use `downloaded = dual_pol.download(convert=False)` (add `mask=True` for the layover/shadow masks too). Each scene's files are then in `downloaded.scenes` (`HH File`, `HV File`), and `downloaded.files` lists them all; `convert_scene_to_geotiff` converts each one.
 
 ## NISAR: search, then crop or download
 

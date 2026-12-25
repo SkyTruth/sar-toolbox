@@ -133,7 +133,9 @@ class BaseSearchResult:
     # scenes. download(convert=False) adds "File" columns (the original files); download() adds "GeoTIFF" columns.
 
     def _columns_ending(self, suffix: str) -> list[str]:
-        return [c for c in self.scenes.columns if c == suffix or c.endswith(f" {suffix}")]
+        return [
+            c for c in self.scenes.columns if c == suffix or c.endswith(f" {suffix}")
+        ]
 
     def _paths_in(self, cols: list[str]) -> list[Path]:
         if not cols:
@@ -166,7 +168,10 @@ class BaseSearchResult:
         return self._paths_in(self.geotiff_columns)
 
     def _attach(
-        self, paths: dict[tuple, dict[str, Path]], columns: list[str], replaces: list[str]
+        self,
+        paths: dict[tuple, dict[str, Path]],
+        columns: list[str],
+        replaces: list[str],
     ):
         """
         A new result with columns added to .scenes holding each scene's paths. paths maps a scene's key_columns
@@ -196,7 +201,9 @@ class BaseSearchResult:
         """A new result with the GeoTIFFs download() wrote as "GeoTIFF" columns (see _attach)."""
         return self._attach(tifs, columns, self.geotiff_columns)
 
-    def clip_bbox(self, clip: bool, bbox: list[float] | tuple | None = None) -> list[float] | None:
+    def clip_bbox(
+        self, clip: bool, bbox: list[float] | tuple | None = None
+    ) -> list[float] | None:
         """
         The [min_lon, min_lat, max_lon, max_lat] download(clip=True) crops to: bbox if given, otherwise the
         result's AOI bounds. None without clip. Raises if clip is asked for with neither (a from_ids result has

@@ -221,7 +221,9 @@ class SearchResult(BaseSearchResult):
             raise ValueError("db=True can't be used with quantity='dn'")
         crop_bbox = self.clip_bbox(clip, bbox)
 
-        scenes = self.scenes.unique(subset="Granule Name", keep="first", maintain_order=True)
+        scenes = self.scenes.unique(
+            subset="Granule Name", keep="first", maintain_order=True
+        )
         offline = scenes.filter(~pl.col("Online")).height
         scenes = scenes.filter(pl.col("Online"))
         if offline:
@@ -232,7 +234,9 @@ class SearchResult(BaseSearchResult):
 
         # Remote reads or whole files, per scene's mode (a lookup can mix IW and EW)
         tasks, reasons = {}, {}
-        tokens = CdseAuth().state()  # log in once (fails fast on bad credentials); workers reuse it
+        tokens = (
+            CdseAuth().state()
+        )  # log in once (fails fast on bad credentials); workers reuse it
         options = ConvertOptions(
             polarizations=list(self.polarizations) if self.polarizations else None,
             quantity=quantity,
@@ -252,7 +256,11 @@ class SearchResult(BaseSearchResult):
                 (row, tokens, remote, crop_bbox, self.location, options),
             )
         for label, (remote, reason) in reasons.items():
-            how = "reading only the cropped area remotely" if remote else "downloading whole files"
+            how = (
+                "reading only the cropped area remotely"
+                if remote
+                else "downloading whole files"
+            )
             print(f"{label}: {how} ({reason})")
 
         results, failures = run_parallel(

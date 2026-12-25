@@ -1,89 +1,24 @@
 import argparse
-import io
-from concurrent.futures import ProcessPoolExecutor, as_completed
-from contextlib import redirect_stdout
-from pathlib import Path
-
-from pyreqwest.client import SyncClientBuilder
-from pyreqwest.exceptions import RequestError
-from tqdm import tqdm
 
 from sar_toolbox.alos2.config import (
     ALOS2_DOWNLOAD_WORKERS,
     ALOS2_GEOTIFF_PATH,
     ALOS2_MODES,
-    ALOS2_PIXEL_SIZE_M,
-    ALOS2_REMOTE_MAX_PIXELS,
-    ALOS2_TIF_PATH,
 )
-from sar_toolbox.alos2.convert import convert_scene_to_geotiff
-from sar_toolbox.alos2.download import URL_COLUMNS, download_scene, file_name
+from sar_toolbox.alos2.pipeline import (
+    SCENE_ERRORS,
+    ConvertOptions,
+    read_remotely,
+    scene_to_geotiffs,
+)
 from sar_toolbox.alos2.search import from_aoi
 from sar_toolbox.processing.speckle import add_speckle_arguments
-from sar_toolbox.utils.geometry import crop_pixels, epsg_crs
+from sar_toolbox.utils.geometry import epsg_crs
+from sar_toolbox.utils.parallel import run_parallel
 from sar_toolbox.utils.variables import (
     SEARCH_AOIS,
     SPECKLE_WINDOW,
 )
-
-
-def process_scene(
-    row: dict,
-    remote: bool,
-    crop_bbox: list[float] | None,
-    args: argparse.Namespace,
-) -> tuple[list[Path], str | None, str]:
-    """
-    Read (remote) or download, then convert one scene's HH/HV files. Runs in a worker process, so its printed
-    output is captured and returned with the GeoTIFFs written and the error (None if it succeeded).
-    """
-    tifs: list[Path] = []
-    output = io.StringIO()
-    downloaded = []
-    with redirect_stdout(output), SyncClientBuilder().build() as client:
-        try:
-            if args.mask:
-                url = row[URL_COLUMNS["MSK"]]
-                downloaded.append(download_scene(client, file_name(url), url))
-            for pol in args.polarization:
-                url = row[URL_COLUMNS[pol]]
-                if not url:
-                    print(f"    No {pol} for this scene (HH-only)")
-                    continue
-                local_tif = ALOS2_TIF_PATH / f"{file_name(url)}.tif"
-                if remote and local_tif.exists():
-                    # Already on disk (e.g. from --keep-tif); reading locally beats going remote
-                    src_tif = local_tif
-                    downloaded.append(src_tif)
-                elif remote:
-                    src_tif = url
-                else:
-                    src_tif = download_scene(
-                        client, file_name(url), url
-                    )  # skips if already on disk
-                    downloaded.append(src_tif)
-                tifs.append(
-                    convert_scene_to_geotiff(
-                        src_tif,
-                        db=args.db,
-                        mask=args.mask,
-                        bbox=crop_bbox,
-                        aoi_name=args.aoi,
-                        out_dir=args.out_dir,
-                        overwrite=args.overwrite,
-                        dst_crs=args.crs,
-                        speckle=args.speckle,
-                    )
-                )
-            # Only reached if every polarization converted
-            if not args.keep_tif:
-                for path in downloaded:
-                    path.unlink()
-
-        # Same failure types the standalone batch loops catch, so one bad scene doesn't stop the run
-        except (RequestError, RuntimeError, OSError, ValueError) as exc:
-            return tifs, str(exc), output.getvalue()
-    return tifs, None, output.getvalue()
 
 
 def main() -> None:
@@ -171,12 +106,7 @@ def main() -> None:
     # Read just the cropped tiles of each HH/HV file over HTTP when the crop is small enough, otherwise
     # download whole files. Each polarization is its own file, so the limit is per file. The mask (~1 MB)
     # is always downloaded whole.
-    if args.crop:
-        n_pixels = crop_pixels(crop_bbox, ALOS2_PIXEL_SIZE_M)
-        remote = n_pixels <= ALOS2_REMOTE_MAX_PIXELS
-        reason = f"crop is ~{n_pixels / 1e6:.1f} Mpx per file, limit {ALOS2_REMOTE_MAX_PIXELS / 1e6:.0f} Mpx"
-    else:
-        remote, reason = False, "full scene"
+    remote, reason = read_remotely(crop_bbox)
     print(
         f"{'Reading only the cropped area of each file remotely' if remote else 'Downloading whole files'} ({reason})"
     )
@@ -195,38 +125,33 @@ def main() -> None:
         f"\n{scenes.height} scenes found for {args.aoi} (PALSAR-2 L2.2, {args.start} to {args.end})"
     )
 
-    # Scenes run in parallel worker processes; each prints when it finishes,
-    # above a progress bar of scenes done (bar.write keeps the bar at the bottom)
-    # TODO: replace this loop with sar_toolbox.utils.parallel.run_parallel, which the downloads already use
-    tifs: list = []
-    failures: list[tuple[str, str]] = []
-    with (
-        ProcessPoolExecutor(max_workers=args.workers) as pool,
-        tqdm(
-            total=scenes.height,
-            desc=f"Scenes ({args.workers} workers)",
-            unit="scene",
-        ) as bar,
-    ):
-        futures = {
-            pool.submit(process_scene, row, remote, crop_bbox, args): row[
-                "Granule Name"
-            ]
-            for row in scenes.iter_rows(named=True)
-        }
-        for future in as_completed(futures):
-            granule_name = futures[future]
-            scene_tifs, error, output = future.result()
-            bar.write(f"\n[{bar.n + 1}/{scenes.height}] {granule_name}")
-            if output:
-                bar.write(output.rstrip("\n"))
-            tifs += scene_tifs
-            if error:
-                bar.write(f"  FAILED: {error}")
-                failures.append((granule_name, error))
-            bar.update()
+    options = ConvertOptions(
+        polarizations=tuple(args.polarization),
+        db=args.db,
+        mask=args.mask,
+        speckle=args.speckle,
+        crs=args.crs,
+        out_dir=args.out_dir,
+        overwrite=args.overwrite,
+        keep_source=args.keep_tif,
+    )
 
-    print(f"\nDone. {len(tifs)} GeoTIFFs written, {len(failures)} scenes failed.")
+    # Scenes run in parallel worker processes, each printing above a progress bar when it finishes
+    results, failures = run_parallel(
+        scene_to_geotiffs,
+        {
+            row["Granule Name"]: (
+                row["Granule Name"],
+                (row, remote, crop_bbox, args.aoi, options),
+            )
+            for row in scenes.iter_rows(named=True)
+        },
+        workers=args.workers,
+        errors=SCENE_ERRORS,
+    )
+    n_tifs = sum(len(tifs) for tifs in results.values() if tifs)
+
+    print(f"\nDone. {n_tifs} GeoTIFFs written, {len(failures)} scenes failed.")
     for name, err in failures:
         print(f"  {name}: {err}")
 

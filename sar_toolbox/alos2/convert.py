@@ -63,6 +63,35 @@ def resolve_tif(source):
     return path
 
 
+def output_path(
+    stem: str,
+    db: bool = False,
+    mask: bool = False,
+    dst_crs: str | None = None,
+    aoi_name: str | None = None,
+    speckle: SpeckleFilter | None = None,
+    out_dir: Path | str = ALOS2_GEOTIFF_PATH,
+) -> Path:
+    """
+    GeoTIFF path for one HH/HV file (stem: its name without .tif), named after the input so different scenes never
+    overwrite each other, with a tag for each option, e.g. <stem>_gamma0.tif or <stem>_gamma0_lee5_dB_<aoi>.tif.
+    aoi_name is only given for a crop.
+    """
+    suffix = "gamma0"
+    if speckle:
+        suffix += f"_{speckle.tag}"
+    if db:
+        suffix += "_dB"
+    if mask:
+        suffix += "_masked"
+    # CRS before the AOI name: the viewer notebook finds crops by the name ending in _<aoi>
+    if dst_crs:
+        suffix += f"_epsg{CRS.from_user_input(dst_crs).to_epsg()}"
+    if aoi_name:
+        suffix += f"_{aoi_name}"
+    return Path(out_dir) / f"{stem}_{suffix}.tif"
+
+
 def convert_scene_to_geotiff(
     tif_path: Path | str,
     remove_tif: bool = False,
@@ -102,23 +131,10 @@ def convert_scene_to_geotiff(
             f"{mask_path.name} not found; download it with alos2-download --mask"
         )
 
-    # Name the output after the input so different scenes never overwrite each other
-    suffix = "gamma0"
-    if speckle:
-        suffix += f"_{speckle.tag}"
-    if db:
-        suffix += "_dB"
-    if mask:
-        suffix += "_masked"
-    # CRS before the AOI name: the viewer notebook finds crops by the name ending in _<aoi>
-    if dst_crs:
-        suffix += f"_epsg{CRS.from_user_input(dst_crs).to_epsg()}"
-    if bbox:
-        suffix += f"_{aoi_name}"
-
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f"{stem}_{suffix}.tif"
+    out_path = output_path(
+        stem, db, mask, dst_crs, aoi_name if bbox else None, speckle, out_dir
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
 
     if out_path.exists() and not overwrite:
         print(f"    Skipping {out_path.name} (already exists)")

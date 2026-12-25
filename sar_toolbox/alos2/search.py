@@ -5,6 +5,7 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 import polars as pl
 from pyreqwest.client import SyncClientBuilder
@@ -12,6 +13,7 @@ from shapely.geometry import shape
 
 from sar_toolbox.alos2.config import (
     ALOS2_DOWNLOAD_WORKERS,
+    ALOS2_GEOTIFF_PATH,
     ALOS2_GRANULE_CSV_PATH,
     ALOS2_HH_ONLY_MODES,
     ALOS2_MODES,
@@ -24,7 +26,15 @@ from sar_toolbox.alos2.config import (
     JAXA_L22_PREFIX,
 )
 from sar_toolbox.alos2.download import URL_COLUMNS, download_scenes, file_name
+from sar_toolbox.alos2.pipeline import (
+    SCENE_ERRORS,
+    ConvertOptions,
+    read_remotely,
+    scene_to_geotiffs,
+)
+from sar_toolbox.processing.speckle import SpeckleFilter
 from sar_toolbox.utils.geometry import unwrap_antimeridian
+from sar_toolbox.utils.parallel import run_parallel
 from sar_toolbox.utils.results import (
     AoiInput,
     BaseSearchResult,
@@ -191,15 +201,96 @@ class SearchResult(BaseSearchResult):
         return f"ALOS-2_L2.2{self.location_part}_granules_{self.start}-{self.end}_requestMade{request_info}.csv"
 
     def download(
-        self, mask: bool = False, workers: int = ALOS2_DOWNLOAD_WORKERS
+        self,
+        convert: bool = True,
+        clip: bool = False,
+        bbox: list[float] | None = None,
+        db: bool = False,
+        mask: bool = False,
+        speckle: SpeckleFilter | None = None,
+        crs: str | None = None,
+        out_dir: Path | str = ALOS2_GEOTIFF_PATH,
+        overwrite: bool = False,
+        keep_source: bool = False,
+        workers: int = ALOS2_DOWNLOAD_WORKERS,
     ) -> "SearchResult":
         """
-        Download each scene's GeoTIFFs (~400 MB per polarization) to the data folder, up to `workers` files at a
-        time with a progress bar: the result's polarizations (see filter), or HH and HV where a scene has HV.
-        mask=True also downloads each scene's layover/shadow mask. No login needed. Returns a new result whose
-        .scenes has an "HH File" and "HV File" column (and "MSK File" with mask) holding each scene's files
-        (already there or just downloaded; empty if it failed or the scene has no HV), and .files lists them.
+        Get the result's scenes as GeoTIFFs, as alos2-access does: the result's polarizations (see filter), or HH
+        and HV where a scene has HV, up to `workers` scenes at a time with a progress bar. No login needed.
+        - convert: True (default) writes calibrated gamma0 GeoTIFFs, optionally in dB, with a speckle filter and in
+          crs (default: the scene's UTM zone), to out_dir. False downloads each scene's original GeoTIFFs (~400 MB
+          per polarization) instead, whole.
+        - clip: crop the GeoTIFFs to the AOI (or to bbox, [min_lon, min_lat, max_lon, max_lat], which a result
+          from from_ids needs). A small enough crop (see pipeline.read_remotely) is read straight from JAXA's
+          bucket, so only that part of each file is downloaded; a bigger one downloads whole files and crops them.
+        - mask: with convert, set layover, shadow and invalid pixels to NaN (each scene's ~1 MB mask is downloaded
+          for it); with convert=False, also download each scene's mask, as "MSK File".
+        - keep_source: keep the downloaded .tifs (and masks) after converting (default: delete them).
+        - overwrite: reconvert GeoTIFFs that already exist (default: keep them, and skip their download).
+        Returns a new result whose .scenes has an "HH GeoTIFF" and "HV GeoTIFF" column (with convert=False, "HH
+        File", "HV File" and, with mask, "MSK File") holding each scene's files (empty if it failed or the scene
+        has no HV); .geotiffs (or .files) lists them.
         """
+        pols = self.polarizations or ("HH", "HV")
+        if not convert:
+            if clip:
+                raise ValueError(
+                    "clip=True needs convert=True: clipping reads just the AOI and converts it to a GeoTIFF; "
+                    "original files are only downloaded whole"
+                )
+            return self._download_originals(mask, workers)
+        if workers < 1:
+            raise ValueError("workers must be at least 1")
+        crop_bbox = self.clip_bbox(clip, bbox)
+        columns = [f"{p} GeoTIFF" for p in pols]
+        scenes = self.scenes.unique(
+            subset="Granule Name", keep="first", maintain_order=True
+        )
+        if scenes.is_empty():
+            return self._with_geotiffs({}, columns)
+
+        remote, reason = read_remotely(crop_bbox)
+        how = (
+            "reading only the cropped area remotely"
+            if remote
+            else "downloading whole files"
+        )
+        print(f"{self.label}: {how} ({reason})")
+        options = ConvertOptions(
+            polarizations=tuple(pols),
+            db=db,
+            mask=mask,
+            speckle=speckle,
+            crs=crs,
+            out_dir=out_dir,
+            overwrite=overwrite,
+            keep_source=keep_source,
+        )
+        results, failures = run_parallel(
+            scene_to_geotiffs,
+            {
+                row["Granule Name"]: (
+                    row["Granule Name"],
+                    (row, remote, crop_bbox, self.location, options),
+                )
+                for row in scenes.iter_rows(named=True)
+            },
+            workers=workers,
+            errors=SCENE_ERRORS,
+        )
+        tifs = {
+            (name,): {f"{pol} GeoTIFF": path for pol, path in res.items()}
+            for name, res in results.items()
+            if res
+        }
+        n_tifs = sum(len(t) for t in tifs.values())
+        print(f"\nDone. {n_tifs} GeoTIFFs written, {len(failures)} scenes failed.")
+        for name, err in failures:
+            print(f"  {name}: {err}")
+        return self._with_geotiffs(tifs, columns)
+
+    def _download_originals(self, mask: bool, workers: int) -> "SearchResult":
+        """download(convert=False): each scene's original GeoTIFFs (and masks), as "<pol> File" columns."""
         kinds = list(self.polarizations or ("HH", "HV")) + (["MSK"] if mask else [])
         downloaded = set(
             download_scenes(
