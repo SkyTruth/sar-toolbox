@@ -6,24 +6,34 @@ product: by AOI and dates (from_aoi) or by product name (from_ids).
 import argparse
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import polars as pl
 from pyreqwest.client import SyncClientBuilder
 from shapely.geometry import shape
 from shapely.geometry.base import BaseGeometry
 
+from sar_toolbox.processing.speckle import SpeckleFilter
 from sar_toolbox.providers import cdse
-from sar_toolbox.providers.cdse import CDSE_MAX_DOWNLOADS
+from sar_toolbox.providers.cdse import CDSE_MAX_DOWNLOADS, CdseAuth
 from sar_toolbox.s1grd.annotation import measurement_polarization
 from sar_toolbox.s1grd.config import (
     MODES,
+    S1_GRD_GEOTIFF_PATH,
     S1_GRD_GRANULE_CSV_PATH,
     GrdSettings,
     mode_settings,
     settings_from_name,
 )
 from sar_toolbox.s1grd.download import download_scenes
+from sar_toolbox.s1grd.pipeline import (
+    SCENE_ERRORS,
+    ConvertOptions,
+    read_remotely,
+    scene_to_geotiffs,
+)
 from sar_toolbox.utils.geometry import centre_lon_lat, unwrap_antimeridian
+from sar_toolbox.utils.parallel import run_parallel
 from sar_toolbox.utils.results import (
     AoiInput,
     BaseSearchResult,
@@ -163,18 +173,104 @@ class SearchResult(BaseSearchResult):
         product_type = mode_settings(self.mode).product_type
         return f"S1_{product_type}{self.location_part}_granules_{self.start}-{self.end}_requestMade{request_info}.csv"
 
-    def download(self, workers: int = CDSE_MAX_DOWNLOADS) -> "SearchResult":
+    def download(
+        self,
+        convert: bool = True,
+        clip: bool = False,
+        bbox: list[float] | None = None,
+        quantity: str = "sigma0",
+        db: bool = False,
+        speckle: SpeckleFilter | None = None,
+        crs: str | None = None,
+        out_dir: Path | str = S1_GRD_GEOTIFF_PATH,
+        overwrite: bool = False,
+        keep_source: bool = False,
+        workers: int = CDSE_MAX_DOWNLOADS,
+    ) -> "SearchResult":
         """
-        Download each scene's measurement .tiff (~150-600 MB per polarization) and XMLs to the data folder, up to
-        `workers` scenes at a time (at most 4, CDSE's per-user limit) with a progress bar: the result's
-        polarizations (see filter), or all of each scene's. Needs CDSE_USERNAME and CDSE_PASSWORD; offline scenes
-        fail, so filter(pl.col("Online")) first. Returns a new result whose .scenes has one column per
-        polarization ("VV File", "VH File", ...) holding each scene's measurement file (already there or just
-        downloaded; empty if it failed or the scene lacks that polarization), and .files lists them.
+        Get the result's scenes as GeoTIFFs, as s1-grd-access does: the result's polarizations (see filter), or
+        all of each scene's, up to `workers` scenes at a time (at most 4, CDSE's per-user limit) with a progress
+        bar. Needs CDSE_USERNAME and CDSE_PASSWORD; offline scenes are skipped.
+        - convert: True (default) writes GeoTIFFs of quantity ("sigma0", "gamma0" or "dn"), optionally in dB, with
+          a speckle filter and in crs (default: the scene's or crop's UTM zone), to out_dir. False downloads each
+          scene's original measurement .tiffs (~150-600 MB per polarization) and XMLs instead, whole.
+        - clip: crop the GeoTIFFs to the AOI (or to bbox, [min_lon, min_lat, max_lon, max_lat], which a result
+          from from_ids needs). A small enough crop (see pipeline.read_remotely) is read straight from CDSE, so
+          only that part of each file is downloaded; a bigger one downloads whole files and crops them.
+        - keep_source: keep the downloaded measurement .tiffs after converting (default: delete them).
+        - overwrite: reconvert GeoTIFFs that already exist (default: keep them, and skip their download).
+        Returns a new result whose .scenes has one column per polarization ("VV GeoTIFF", "VH GeoTIFF", ...; with
+        convert=False, "VV File", ...) holding each scene's file (empty if it failed or the scene lacks that
+        polarization); .geotiffs (or .files) lists them.
         """
         pols = self.polarizations or polarizations_in(
             self.scenes, self.polarization_choices
         )
+        if not convert:
+            if clip:
+                raise ValueError(
+                    "clip=True needs convert=True: clipping reads just the AOI and converts it to a GeoTIFF; "
+                    "original files are only downloaded whole"
+                )
+            return self._download_originals(pols, workers)
+        if not 1 <= workers <= CDSE_MAX_DOWNLOADS:
+            raise ValueError(
+                f"workers must be between 1 and {CDSE_MAX_DOWNLOADS} (CDSE's per-user download limit)"
+            )
+        if db and quantity == "dn":
+            raise ValueError("db=True can't be used with quantity='dn'")
+        crop_bbox = self.clip_bbox(clip, bbox)
+
+        scenes = self.scenes.unique(subset="Granule Name", keep="first", maintain_order=True)
+        offline = scenes.filter(~pl.col("Online")).height
+        scenes = scenes.filter(pl.col("Online"))
+        if offline:
+            print(f"{offline} scenes are offline at CDSE and skipped")
+        columns = [f"{p} GeoTIFF" for p in pols]
+        if scenes.is_empty():
+            return self._with_geotiffs({}, columns)
+
+        # Remote reads or whole files, per scene's mode (a lookup can mix IW and EW)
+        tasks, reasons = {}, {}
+        tokens = CdseAuth().state()  # log in once (fails fast on bad credentials); workers reuse it
+        options = ConvertOptions(
+            polarizations=list(self.polarizations) if self.polarizations else None,
+            quantity=quantity,
+            db=db,
+            speckle=speckle,
+            crs=crs,
+            out_dir=out_dir,
+            overwrite=overwrite,
+            keep_source=keep_source,
+        )
+        for row in scenes.iter_rows(named=True):
+            settings = settings_from_name(row["Granule Name"])
+            remote, reason = read_remotely(settings, crop_bbox)
+            reasons[settings.label] = (remote, reason)
+            tasks[row["Granule Name"]] = (
+                row["Granule Name"],
+                (row, tokens, remote, crop_bbox, self.location, options),
+            )
+        for label, (remote, reason) in reasons.items():
+            how = "reading only the cropped area remotely" if remote else "downloading whole files"
+            print(f"{label}: {how} ({reason})")
+
+        results, failures = run_parallel(
+            scene_to_geotiffs, tasks, workers=workers, errors=SCENE_ERRORS
+        )
+        tifs = {
+            (name,): {f"{pol} GeoTIFF": path for pol, path in res.items()}
+            for name, res in results.items()
+            if res
+        }
+        n_tifs = sum(len(t) for t in tifs.values())
+        print(f"\nDone. {n_tifs} GeoTIFFs written, {len(failures)} scenes failed.")
+        for name, err in failures:
+            print(f"  {name}: {err}")
+        return self._with_geotiffs(tifs, columns)
+
+    def _download_originals(self, pols: list[str], workers: int) -> "SearchResult":
+        """download(convert=False): each scene's original measurement .tiffs and XMLs, as "<pol> File" columns."""
         paths = download_scenes(
             self.scenes,
             list(self.polarizations) if self.polarizations else None,

@@ -4,123 +4,24 @@ a saved AOI in one run.
 """
 
 import argparse
-import io
-import xml.etree.ElementTree as ET
-from concurrent.futures import ProcessPoolExecutor, as_completed
-from contextlib import redirect_stdout
-from pathlib import Path
 
 import polars as pl
-from pyreqwest.exceptions import RequestError
-from tqdm import tqdm
 
 from sar_toolbox.processing.speckle import add_speckle_arguments
-from sar_toolbox.providers import cdse
-from sar_toolbox.providers.cdse import CDSE_MAX_DOWNLOADS, CdseAuth, cdse_client
-from sar_toolbox.s1grd.config import (
-    MODES,
-    S1_GRD_GEOTIFF_PATH,
-    S1_GRD_SAFE_PATH,
-    mode_settings,
-)
-from sar_toolbox.s1grd.convert import (
-    add_quantity_arguments,
-    convert_scene_to_geotiff,
-    output_path,
-)
-from sar_toolbox.s1grd.download import (
-    add_polarization_argument,
-    download_sidecars,
-    measurement_files,
-    measurement_url,
-    pick_polarizations,
-    product_dir,
+from sar_toolbox.providers.cdse import CDSE_MAX_DOWNLOADS, CdseAuth
+from sar_toolbox.s1grd.config import MODES, S1_GRD_GEOTIFF_PATH, mode_settings
+from sar_toolbox.s1grd.convert import add_quantity_arguments
+from sar_toolbox.s1grd.download import add_polarization_argument
+from sar_toolbox.s1grd.pipeline import (
+    SCENE_ERRORS,
+    ConvertOptions,
+    read_remotely,
+    scene_to_geotiffs,
 )
 from sar_toolbox.s1grd.search import add_mode_argument, from_aoi
-from sar_toolbox.utils.geometry import crop_pixels, epsg_crs
+from sar_toolbox.utils.geometry import epsg_crs
+from sar_toolbox.utils.parallel import run_parallel
 from sar_toolbox.utils.variables import SEARCH_AOIS, SPECKLE_WINDOW
-
-
-def process_scene(
-    row: dict,
-    tokens: dict,
-    remote: bool,
-    crop_bbox: list[float] | None,
-    args: argparse.Namespace,
-) -> tuple[list[Path], str | None, str]:
-    """
-    Read (remote) or download, then convert one scene's polarizations. Runs in a worker process, so its printed
-    output is captured and returned with the GeoTIFFs written and the error (None if it succeeded).
-    """
-    tifs: list[Path] = []
-    output = io.StringIO()
-    # Workers reuse the main process's login and only ever refresh it, so CDSE sees one login per run
-    auth = CdseAuth.from_state(tokens)
-    name = row["Granule Name"]
-    with redirect_stdout(output), cdse_client() as client:
-        try:
-            cdse.check_online(client, name, row["Product Id"])
-            used_local: list[Path] = []
-            files = pick_polarizations(
-                measurement_files(client, row), args.polarization
-            )
-            for pol, file in files.items():
-                out_path = output_path(
-                    name,
-                    pol,
-                    args.quantity,
-                    args.db,
-                    args.speckle,
-                    args.crs,
-                    args.aoi if crop_bbox else None,
-                    args.out_dir,
-                )
-                if out_path.exists() and not args.overwrite:
-                    # Already converted: skip the download (the source is usually deleted after converting)
-                    print(f"    Skipping {out_path.name} (already exists)")
-                    tifs.append(out_path)
-                    continue
-                download_sidecars(client, auth, row, file)
-                local = product_dir(name) / "measurement" / file
-                if remote and not local.exists():
-                    source = measurement_url(row, file)
-                else:
-                    # Already on disk (e.g. from --keep-tiff) beats going remote
-                    if not local.exists():
-                        print(f"    Downloading {pol}: {file}")
-                        cdse.download_node(
-                            client,
-                            auth,
-                            row["Product Id"],
-                            name,
-                            ["measurement", file],
-                            S1_GRD_SAFE_PATH,
-                        )
-                    used_local.append(local)
-                    source = local
-                tifs.append(
-                    convert_scene_to_geotiff(
-                        source,
-                        quantity=args.quantity,
-                        db=args.db,
-                        bbox=crop_bbox,
-                        aoi_name=args.aoi,
-                        out_dir=args.out_dir,
-                        overwrite=args.overwrite,
-                        dst_crs=args.crs,
-                        speckle=args.speckle,
-                        auth=auth,
-                    )
-                )
-            # Only reached if every polarization converted; the small XMLs are always kept
-            if not args.keep_tiff:
-                for path in used_local:
-                    path.unlink()
-
-        # Same failure types the standalone batch loops catch, so one bad scene doesn't stop the run
-        except (RequestError, RuntimeError, OSError, ValueError, ET.ParseError) as exc:
-            return tifs, str(exc), output.getvalue()
-    return tifs, None, output.getvalue()
 
 
 def main() -> None:
@@ -203,12 +104,7 @@ def main() -> None:
 
     # Read just the cropped tiles of each measurement file over HTTP when the crop is small enough, otherwise
     # download whole files. Each polarization is its own file, so the limit is per file.
-    if args.crop:
-        n_pixels = crop_pixels(crop_bbox, settings.pixel_size_m)
-        remote = n_pixels <= settings.remote_max_pixels
-        reason = f"crop is ~{n_pixels / 1e6:.1f} Mpx per file, limit {settings.remote_max_pixels / 1e6:g} Mpx"
-    else:
-        remote, reason = False, "full scene"
+    remote, reason = read_remotely(settings, crop_bbox)
     print(
         f"{'Reading only the cropped area of each file remotely' if remote else 'Downloading whole files'} ({reason})"
     )
@@ -234,40 +130,32 @@ def main() -> None:
 
     # Log in once here (fails fast on bad credentials) and hand the tokens to the workers
     tokens = CdseAuth().state()
+    options = ConvertOptions(
+        polarizations=args.polarization,
+        quantity=args.quantity,
+        db=args.db,
+        speckle=args.speckle,
+        crs=args.crs,
+        out_dir=args.out_dir,
+        overwrite=args.overwrite,
+        keep_source=args.keep_tiff,
+    )
 
-    # TODO: this parallel runner (process pool, progress bar, captured worker output, failure summary) is
-    # duplicated in several of the access.py files; move this (and other duplications) to a shared helper
-    # (e.g. utils/runner.py)
-
-    # Scenes run in parallel worker processes; each prints when it finishes,
-    # above a progress bar of scenes done (bar.write keeps the bar at the bottom)
-    # TODO: replace this loop with sar_toolbox.utils.parallel.run_parallel, which the downloads already use
-    tifs: list[Path] = []
-    failures: list[tuple[str, str]] = []
-    with (
-        ProcessPoolExecutor(max_workers=args.workers) as pool,
-        tqdm(
-            total=scenes.height, desc=f"Scenes ({args.workers} workers)", unit="scene"
-        ) as bar,
-    ):
-        futures = {
-            pool.submit(process_scene, row, tokens, remote, crop_bbox, args): row[
-                "Granule Name"
-            ]
+    # Scenes run in parallel worker processes, each printing above a progress bar when it finishes
+    results, failures = run_parallel(
+        scene_to_geotiffs,
+        {
+            row["Granule Name"]: (
+                row["Granule Name"],
+                (row, tokens, remote, crop_bbox, args.aoi, options),
+            )
             for row in scenes.iter_rows(named=True)
-        }
-        for future in as_completed(futures):
-            name = futures[future]
-            scene_tifs, error, output = future.result()
-            bar.write(f"\n[{bar.n + 1}/{scenes.height}] {name}")
-            if output:
-                bar.write(output.rstrip("\n"))
-            tifs += scene_tifs
-            if error:
-                bar.write(f"  FAILED: {error}")
-                failures.append((name, error))
-            bar.update()
+        },
+        workers=args.workers,
+        errors=SCENE_ERRORS,
+    )
+    n_tifs = sum(len(tifs) for tifs in results.values() if tifs)
 
-    print(f"\nDone. {len(tifs)} GeoTIFFs written, {len(failures)} scenes failed.")
+    print(f"\nDone. {n_tifs} GeoTIFFs written, {len(failures)} scenes failed.")
     for name, err in failures:
         print(f"  {name}: {err}")

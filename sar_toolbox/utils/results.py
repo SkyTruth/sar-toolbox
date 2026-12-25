@@ -129,17 +129,13 @@ class BaseSearchResult:
         print(f"Saved {path}")
         return path
 
-    # ---- Downloaded files: kept as columns of .scenes, so filtering keeps them lined up with their scenes ----
+    # ---- Downloaded files and GeoTIFFs: kept as columns of .scenes, so filtering keeps them lined up with their
+    # scenes. download(convert=False) adds "File" columns (the original files); download() adds "GeoTIFF" columns.
 
-    @property
-    def file_columns(self) -> list[str]:
-        """The .scenes columns download() added: "File", or one per polarization such as "VH File"."""
-        return [c for c in self.scenes.columns if c == "File" or c.endswith(" File")]
+    def _columns_ending(self, suffix: str) -> list[str]:
+        return [c for c in self.scenes.columns if c == suffix or c.endswith(f" {suffix}")]
 
-    @property
-    def files(self) -> list[Path]:
-        """Every downloaded file of the result's scenes, scene by scene (empty until download())."""
-        cols = self.file_columns
+    def _paths_in(self, cols: list[str]) -> list[Path]:
         if not cols:
             return []
         return [
@@ -149,29 +145,80 @@ class BaseSearchResult:
             if value is not None
         ]
 
-    def _with_files(self, files: dict[tuple, dict[str, Path]], columns: list[str]):
+    @property
+    def file_columns(self) -> list[str]:
+        """The .scenes columns download(convert=False) added: "File", or one per polarization such as "VH File"."""
+        return self._columns_ending("File")
+
+    @property
+    def files(self) -> list[Path]:
+        """Every downloaded original file of the result's scenes, scene by scene (empty until download)."""
+        return self._paths_in(self.file_columns)
+
+    @property
+    def geotiff_columns(self) -> list[str]:
+        """The .scenes columns download() added: "GeoTIFF", or one per polarization such as "VH GeoTIFF"."""
+        return self._columns_ending("GeoTIFF")
+
+    @property
+    def geotiffs(self) -> list[Path]:
+        """Every GeoTIFF download() wrote for the result's scenes, scene by scene (empty until download)."""
+        return self._paths_in(self.geotiff_columns)
+
+    def _attach(
+        self, paths: dict[tuple, dict[str, Path]], columns: list[str], replaces: list[str]
+    ):
         """
-        A new result with columns added to .scenes holding each scene's downloaded file paths. files maps a
-        scene's key_columns values to {column: path}; scenes missing from it (a failed download), and columns a
-        scene has no file for, are left empty. Replaces file columns from an earlier download().
+        A new result with columns added to .scenes holding each scene's paths. paths maps a scene's key_columns
+        values to {column: path}; scenes missing from it (a failure), and columns a scene has no path for, are
+        left empty. The replaces columns (from an earlier download) are dropped first.
         """
         keys = list(self.key_columns)
         table = pl.DataFrame(
             [
                 dict(zip(keys, key))
-                | {c: str(paths[c]) if c in paths else None for c in columns}
-                for key, paths in files.items()
+                | {c: str(p[c]) if c in p else None for c in columns}
+                for key, p in paths.items()
             ],
             schema={k: self.scenes.schema[k] for k in keys}
             | {c: pl.String for c in columns},
         )
-        scenes = self.scenes.drop(self.file_columns).join(
+        scenes = self.scenes.drop(replaces).join(
             table, on=keys, how="left", maintain_order="left"
         )
         return replace(self, scenes=scenes)
 
+    def _with_files(self, files: dict[tuple, dict[str, Path]], columns: list[str]):
+        """A new result with the downloaded original files as "File" columns (see _attach)."""
+        return self._attach(files, columns, self.file_columns)
+
+    def _with_geotiffs(self, tifs: dict[tuple, dict[str, Path]], columns: list[str]):
+        """A new result with the GeoTIFFs download() wrote as "GeoTIFF" columns (see _attach)."""
+        return self._attach(tifs, columns, self.geotiff_columns)
+
+    def clip_bbox(self, clip: bool, bbox: list[float] | tuple | None = None) -> list[float] | None:
+        """
+        The [min_lon, min_lat, max_lon, max_lat] download(clip=True) crops to: bbox if given, otherwise the
+        result's AOI bounds. None without clip. Raises if clip is asked for with neither (a from_ids result has
+        no AOI, so it needs bbox).
+        """
+        if not clip:
+            return None
+        if bbox is not None:
+            return [float(v) for v in bbox]
+        if self.bbox is None:
+            raise ValueError(
+                "this result has no AOI (it was looked up by ID), so clip=True needs bbox=[min_lon, min_lat, "
+                "max_lon, max_lat]"
+            )
+        return list(self.bbox)
+
     def download(self):
-        """Download the result's scenes; each sensor's SearchResult defines it."""
+        """
+        Download the result's scenes and convert them to GeoTIFFs (each sensor's SearchResult defines it, with
+        its own conversion options): clip=True crops them to the AOI (or bbox=), reading only that part of each
+        file where the sensor allows; convert=False downloads the original files instead.
+        """
         raise NotImplementedError
 
     def __len__(self) -> int:
@@ -196,10 +243,14 @@ class BaseSearchResult:
             else f"{len(self)} of {self.n_found}"
         )
         pols = f", {'+'.join(self.polarizations)} only" if self.polarizations else ""
-        n_files = len(self.files)
+        n_files, n_tifs = len(self.files), len(self.geotiffs)
         downloaded = (
             f"  Downloaded: {n_files} file{'' if n_files == 1 else 's'}\n"
             if self.file_columns
+            else ""
+        ) + (
+            f"  Converted: {n_tifs} GeoTIFF{'' if n_tifs == 1 else 's'}\n"
+            if self.geotiff_columns
             else ""
         )
         return (
@@ -252,12 +303,13 @@ class BaseSearchResult:
             if before.height and not scenes.height:
                 found = ", ".join(sorted(before["Polarization"].unique().drop_nulls()))
                 print(f"No scenes have {'+'.join(pols)} (these have: {found})")
-            # Downloaded files of the polarizations filtered out go too (e.g. "VV File" when keeping VH)
+            # Downloaded files and GeoTIFFs of the polarizations filtered out go too (e.g. "VV File" when keeping VH)
             scenes = scenes.drop(
                 [
-                    f"{p} File"
+                    f"{p} {kind}"
                     for p in self.polarization_choices
-                    if p not in pols and f"{p} File" in scenes.columns
+                    for kind in ("File", "GeoTIFF")
+                    if p not in pols and f"{p} {kind}" in scenes.columns
                 ]
             )
             changes["polarizations"] = pols

@@ -170,7 +170,7 @@ Things to know:
   `result.save_csv()` writes `.scenes` as they are (narrowed, or with downloaded files' columns) to the sensor's granule folder in the data folder, named as the `*-search` commands name theirs, and returns the path. The `*-download --granule-file` commands and the viewer notebook read these.
 - **Lookup by ID** functions (`from_ids`) take a list of scene names instead of an AOI, for scenes you already know (e.g. from Cerulean). They return a `SearchResult` too, with the same table and methods (`filter`, `download`, ...), but no AOI: `.aoi` and `.bbox` are `None`, so convert doesn't crop, and `.start` / `.end` are the dates of the earliest and latest scenes found. Names that aren't found are listed.
 - Every search and lookup table has a **`Footprint WKT`** column: each scene's footprint in lon/lat, from the scene's own catalogue.
-- **Download** with `result.download()`: it downloads the result's scenes (and, for ALOS-2 and Sentinel-1 IW/EW, only its polarizations, if set) to the data folder, skipping files already there, and returns a new result with the files attached:
+- **Download** with `result.download()`. For Sentinel-1 IW/EW it converts to GeoTIFFs by default, optionally clipped to the AOI (`clip=True`), and adds `GeoTIFF` columns (`VH GeoTIFF`, …; `.geotiffs` lists them); see [Sentinel-1 IW and EW GRD](#sentinel-1-iw-and-ew-grd-search-download-convert). For the other sensors, and for Sentinel-1 IW/EW with `convert=False`, it downloads the result's original files (and, for ALOS-2 and Sentinel-1 IW/EW, only its polarizations, if set) to the data folder, skipping files already there, and returns a new result with the files attached:
   - `.scenes` gains a column per polarization holding each scene's file path (`VV File`, `VH File`, … for Sentinel-1 IW/EW; `HH File`, `HV File`, and `MSK File` with `mask=True`, for ALOS-2), or a single `File` column (NISAR, Sentinel-1 WV). A cell is empty where the download failed or the scene doesn't have that polarization, so e.g. `.filter(pl.col("VH File").is_not_null())` keeps only the scenes that downloaded.
   - `.files` lists every downloaded path, scene by scene, and the summary adds `Downloaded: N files`.
 
@@ -258,29 +258,27 @@ With `source="cdse"`, filter out vignettes in products CDSE lists as offline fir
 
 ## Sentinel-1 IW and EW GRD: search, download, convert
 
-Same login as WV. Each polarization is its own measurement file (~430–590 MB for IW), downloaded with its XMLs. For EW, search with `mode="ew"`; the other steps get the mode from the product names.
+Same login as WV. Each polarization is its own measurement file (~430–590 MB for IW). For EW, search with `mode="ew"`; the other steps get the mode from the product names.
+
+`download()` gets each scene as GeoTIFFs, as `s1-grd-access` does: noise-removed sigma0 by default (or `quantity="gamma0"` or `"dn"`, `db=True`, `speckle=SpeckleFilter("lee", 5)`, `crs="EPSG:4326"`, `out_dir=...`). With `clip=True` they're cropped to the AOI, and a small enough crop (up to 100 Mpx per file for IW, 25 Mpx for EW) is read straight from CDSE, so only that part of each file is downloaded; bigger crops download whole files and crop them. Downloaded measurement files are deleted after converting unless `keep_source=True`; `convert=False` downloads the original files (with their XMLs) instead.
 
 ```python
 import polars as pl
 
-from sar_toolbox.s1grd.convert import convert_scene_to_geotiff
 from sar_toolbox.s1grd.search import from_aoi
 
 aoi = "leaky-infrastructure-70111"
 res = from_aoi(aoi, "2026-10-01", "2026-10-12", mode="iw")
 online = res.filter(pl.col("Online"), polarizations="VH")
 
-downloaded = online.head(1).download()  # VH only, from the filter
-print(downloaded.scenes.select("Granule Name", "VH File"))
+converted = online.head(1).download(clip=True)  # VH only, from the filter; just the AOI
+print(converted.scenes.select("Granule Name", "VH GeoTIFF"))
+converted.geotiffs  # the GeoTIFF paths
 
-crop = list(res.bbox)
-# Noise-removed sigma0; or quantity="gamma0" or "dn", db=True, speckle=SpeckleFilter("lee", 5)
-geotiffs = [
-    convert_scene_to_geotiff(f, bbox=crop, aoi_name=aoi) for f in downloaded.files
-]
+originals = online.head(1).download(convert=False)  # the whole measurement .tiff, as "VH File"
 ```
 
-`s1-grd-access --crop` reads small crops remotely instead of downloading whole files. From Python, `convert_scene_to_geotiff` does the same when given a measurement file's CDSE URL; see `process_scene` in `sar_toolbox/s1grd/access.py`.
+A result from `from_ids()` has no AOI, so `clip=True` needs `bbox=[min_lon, min_lat, max_lon, max_lat]`.
 
 ## Scene footprints: from a search or a list of scene IDs
 
